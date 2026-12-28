@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -17,9 +18,9 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.VideoView
 import com.aiotvlauncher.plugin.sdk.AioFeaturePlugin
 import com.aiotvlauncher.plugin.sdk.AioHostContext
-import com.aiotvlauncher.plugin.sdk.AioPlayRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -28,24 +29,29 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * AioTVLauncher 高清壁纸插件 v1.1.0（严格遵循 SDK v1 纯 View 协议，零 Jetpack Compose 耦合）。
+ * AioTVLauncher 高清壁纸插件 v1.2.0（纯 View，零 Compose 耦合）：
+ * - 微软必应 4K 无限历史翻页（上千张 UHD）、Wallhaven 精选/二次元、Pixiv 满页横竖屏、Mixkit 真实风景 1080P 动态壁纸；
+ * - 新增「我的 · 收藏/下载」合并页，支持触屏/遥控器长按收藏并点亮黄色星星 ★；
+ * - 点开动态壁纸直接在预览框内自动静音循环播放动态画面，并支持一键设为应用页真·动态视频壁纸。
  */
 class WallpaperFeaturePlugin : AioFeaturePlugin {
 
     override val id: String = "official.wallpaper"
     override val tabLabel: String = "壁纸"
-    override val version: String = "1.1.1"
+    override val version: String = "1.2.0"
     override val author: String = "AioTV Official"
-    override val description: String = "微软必应4K、Wallhaven、Pixiv二次元与真·动态航拍视频壁纸，支持缓存、翻页、保存本机与一键设为应用页壁纸"
+    override val description: String = "微软必应4K无限历史、Wallhaven、Pixiv与真实风景动态视频壁纸，支持长按收藏★、已下载管理与一键设动态桌面"
 
     private var scope: CoroutineScope? = null
     private var previewOverlay: FrameLayout? = null
+    private var activePreviewVideo: VideoView? = null
     private var lastFocusedCard: View? = null
 
     override fun createView(context: Context, host: AioHostContext): View {
         scope?.cancel()
         val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         scope = uiScope
+        WallpaperRepository.ensurePrefsLoaded(host)
 
         var currentSource = WallpaperRepository.lastSource
         var currentOrientation = WallpaperRepository.lastOrientation
@@ -77,7 +83,7 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
         }
         root.addView(mainCol)
 
-        // ── 顶部控制条（clipChildren=false + 内边距，彻底消除焦点放大白框被裁切） ──
+        // ── 顶部控制条 ──
         val topScroll = HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
             clipChildren = false
@@ -97,7 +103,7 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
         topScroll.addView(topBar)
         mainCol.addView(topScroll)
 
-        // 状态与翻页信息条
+        // 状态提示条
         val statusRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -116,7 +122,7 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
         statusRow.addView(statusText)
         mainCol.addView(statusRow)
 
-        // ── 壁纸网格滚动画布（必须保持 clipChildren=true，严格建立按钮安全区，滑动绝不盖住顶部按钮） ──
+        // ── 壁纸网格滚动画布（严格 clipChildren=true，滑动绝不遮挡顶部按钮） ──
         val gridScroll = ScrollView(context).apply {
             isVerticalScrollBarEnabled = false
             clipChildren = true
@@ -140,9 +146,9 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
         gridScroll.addView(gridContainer)
         mainCol.addView(gridScroll)
 
-        // ── 全屏预览浮层 ──
+        // ── 预览浮层 ──
         val overlay = FrameLayout(context).apply {
-            setBackgroundColor(Color.parseColor("#F2080B12"))
+            setBackgroundColor(Color.parseColor("#F5080B12"))
             visibility = View.GONE
             isClickable = true
             isFocusable = true
@@ -155,6 +161,11 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
         }
         previewOverlay = overlay
         root.addView(overlay)
+
+        fun stopPreviewVideo() {
+            runCatching { activePreviewVideo?.stopPlayback() }
+            activePreviewVideo = null
+        }
 
         fun pillDrawable(selected: Boolean, focused: Boolean): GradientDrawable = GradientDrawable().apply {
             cornerRadius = dp(18).toFloat()
@@ -213,14 +224,16 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
         val sourcePills = LinkedHashMap<WallpaperSource, TextView>()
         val orientPills = LinkedHashMap<OrientationFilter, TextView>()
         lateinit var pageLabelPill: TextView
+        lateinit var loadCurrent: (Boolean) -> Unit
 
         fun refreshTopPillStyles() {
             sourcePills.forEach { (src, tv) -> tv.background = pillDrawable(src == currentSource, tv.isFocused) }
             orientPills.forEach { (ori, tv) -> tv.background = pillDrawable(ori == currentOrientation, tv.isFocused) }
-            pageLabelPill.text = "第 $currentPage 页"
+            pageLabelPill.text = if (currentSource == WallpaperSource.MINE) "我的" else "第 $currentPage 页"
         }
 
         fun showPreview(item: WallpaperItem) {
+            stopPreviewVideo()
             overlay.removeAllViews()
             overlay.visibility = View.VISIBLE
 
@@ -236,7 +249,7 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
             }
             overlay.addView(box)
 
-            val imgHolder = FrameLayout(context).apply {
+            val mediaHolder = FrameLayout(context).apply {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     0,
@@ -257,9 +270,43 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
             val loadingBar = ProgressBar(context).apply {
                 layoutParams = FrameLayout.LayoutParams(dp(40), dp(40), Gravity.CENTER)
             }
-            imgHolder.addView(fullImg)
-            imgHolder.addView(loadingBar)
-            box.addView(imgHolder)
+            mediaHolder.addView(fullImg)
+
+            // 动态壁纸：点开即在预览框内直接自动静音循环播放动态画面（无需再点全屏预览）
+            if (item.isLive && !item.videoUrl.isNullOrBlank()) {
+                val vv = VideoView(context).apply {
+                    layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        Gravity.CENTER,
+                    )
+                    setOnPreparedListener { mp ->
+                        mp.isLooping = true
+                        mp.setVolume(0f, 0f)
+                        loadingBar.visibility = View.GONE
+                        fullImg.visibility = View.GONE
+                        start()
+                    }
+                    setOnErrorListener { _, _, _ ->
+                        // 1080p 失败时自动回退 720p 流畅动态流
+                        val fallback = item.videoUrl.replace("-1080.mp4", "-720.mp4")
+                        if (tag != "retried" && fallback != item.videoUrl) {
+                            tag = "retried"
+                            setVideoURI(Uri.parse(fallback))
+                            true
+                        } else {
+                            loadingBar.visibility = View.GONE
+                            true
+                        }
+                    }
+                }
+                activePreviewVideo = vv
+                mediaHolder.addView(vv)
+                vv.setVideoURI(Uri.parse(item.videoUrl))
+            }
+
+            mediaHolder.addView(loadingBar)
+            box.addView(mediaHolder)
 
             val infoText = TextView(context).apply {
                 setTextColor(Color.parseColor("#E5E7EB"))
@@ -283,7 +330,6 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
             }
             box.addView(progressHint)
 
-            // 操作按钮栏（clipChildren=false + 内边距，焦点白框完整显示）
             val actionScroll = HorizontalScrollView(context).apply {
                 isHorizontalScrollBarEnabled = false
                 clipChildren = false
@@ -301,9 +347,9 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
             val applyLabel = if (item.isLive) "设为应用页动态壁纸" else "设为应用页壁纸"
             val btnApply = makePill(applyLabel, isTopBar = false, selectedProvider = { true }) {
                 progressHint.visibility = View.VISIBLE
-                progressHint.text = if (item.isLive) "正在准备下载动态视频壁纸…" else "正在下载高清原图并设置…"
+                progressHint.text = if (item.isLive) "正在下载动态视频壁纸…" else "正在下载高清原图并设置…"
                 uiScope.launch {
-                    val res = WallpaperRepository.applyToDesktopWallpaper(context, item) { msg ->
+                    val res = WallpaperRepository.applyToDesktopWallpaper(context, host, item) { msg ->
                         uiScope.launch {
                             progressHint.visibility = View.VISIBLE
                             progressHint.text = msg
@@ -318,58 +364,59 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
                 progressHint.visibility = View.VISIBLE
                 progressHint.text = "正在保存至本机相册…"
                 uiScope.launch {
-                    val res = WallpaperRepository.saveToLocal(context, item)
+                    val res = WallpaperRepository.saveToLocal(context, host, item)
                     progressHint.visibility = View.GONE
                     res.onSuccess { path -> host.showToast("已保存：$path") }
                         .onFailure { err -> host.showToast("保存失败：${err.message}") }
                 }
             }
-            actionRow.addView(btnApply)
-            actionRow.addView(btnSave)
-            if (item.isLive && !item.videoUrl.isNullOrBlank()) {
-                val btnPlay = makePill("全屏预览动态视频", isTopBar = false) {
-                    host.openPlayer(
-                        AioPlayRequest(
-                            title = item.title,
-                            url = item.videoUrl,
-                            backdropUrl = item.thumbUrl,
-                            lineName = "动态航拍",
-                        ),
-                    )
-                }
-                actionRow.addView(btnPlay)
+            var favNow = WallpaperRepository.isFavorite(item.id)
+            lateinit var btnFav: TextView
+            btnFav = makePill(if (favNow) "★ 已收藏" else "☆ 收藏壁纸", isTopBar = false, selectedProvider = { favNow }) {
+                favNow = WallpaperRepository.toggleFavorite(host, item)
+                btnFav.text = if (favNow) "★ 已收藏" else "☆ 收藏壁纸"
+                btnFav.background = pillDrawable(favNow, btnFav.isFocused)
+                host.showToast(if (favNow) "已收藏到「我的 · 收藏/下载」" else "已取消收藏")
+                loadCurrent(false)
             }
             val btnClose = makePill("关闭预览", isTopBar = false) {
+                stopPreviewVideo()
                 overlay.visibility = View.GONE
                 lastFocusedCard?.requestFocus()
             }
+            actionRow.addView(btnApply)
+            actionRow.addView(btnSave)
+            actionRow.addView(btnFav)
             actionRow.addView(btnClose)
             box.addView(actionScroll)
             btnApply.post { btnApply.requestFocus() }
 
-            // 异步加载大图
+            // 静态图异步加载大图；动态图先垫缩略图等待 VideoView 首帧渲染
             WallpaperRepository.thumbCache.get(item.thumbUrl)?.let { fullImg.setImageBitmap(it) }
-            uiScope.launch {
-                val bmp = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val previewUrl = if (item.isLive) item.fullUrl else item.fullUrl
-                        val bytes = WallpaperRepository.fetchBytes(previewUrl, item.referer)
-                        WallpaperRepository.decodeScaledBitmap(bytes, if (host.isLowEndDevice) 1280 else 1920)
-                    }.getOrNull()
+            if (!item.isLive) {
+                uiScope.launch {
+                    val bmp = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val bytes = WallpaperRepository.fetchBytes(item.fullUrl, item.referer)
+                            WallpaperRepository.decodeScaledBitmap(bytes, if (host.isLowEndDevice) 1280 else 1920)
+                        }.getOrNull()
+                    }
+                    loadingBar.visibility = View.GONE
+                    if (bmp != null) fullImg.setImageBitmap(bmp)
                 }
-                loadingBar.visibility = View.GONE
-                if (bmp != null) fullImg.setImageBitmap(bmp)
             }
         }
-
-        lateinit var loadCurrent: (Boolean) -> Unit
 
         fun renderGrid(items: List<WallpaperItem>) {
             gridContainer.removeAllViews()
             if (items.isEmpty()) {
                 gridContainer.addView(
                     TextView(context).apply {
-                        text = "当前条件暂无壁纸，请点击「手动刷新」或切换平台重试"
+                        text = if (currentSource == WallpaperSource.MINE) {
+                            "暂无收藏或已下载壁纸。长按任意壁纸卡片即可收藏 ★，下载或设为壁纸也会自动收录在这里。"
+                        } else {
+                            "当前条件暂无壁纸，请点击「手动刷新」或切换平台重试"
+                        }
                         setTextColor(Color.parseColor("#9AA4B2"))
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                         setPadding(dp(12), dp(32), dp(12), dp(32))
@@ -416,9 +463,31 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
                         setStroke(dp(2), Color.parseColor("#60A5FA"))
                     }
 
+                    val starBadge = TextView(context).apply {
+                        text = "★"
+                        setTextColor(Color.parseColor("#FACC15"))
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                        typeface = Typeface.DEFAULT_BOLD
+                        setPadding(dp(6), dp(2), dp(6), dp(2))
+                        background = GradientDrawable().apply {
+                            cornerRadius = dp(8).toFloat()
+                            setColor(Color.parseColor("#B3000000"))
+                        }
+                        visibility = if (WallpaperRepository.isFavorite(item.id)) View.VISIBLE else View.GONE
+                        layoutParams = FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.WRAP_CONTENT,
+                            FrameLayout.LayoutParams.WRAP_CONTENT,
+                            Gravity.TOP or Gravity.START,
+                        ).apply {
+                            topMargin = dp(6)
+                            leftMargin = dp(6)
+                        }
+                    }
+
                     val card = FrameLayout(context).apply {
                         isFocusable = true
                         isFocusableInTouchMode = true
+                        isLongClickable = true
                         clipToOutline = true
                         background = cardBgIdle
                         layoutParams = LinearLayout.LayoutParams(0, cardHeight, 1f).apply {
@@ -433,6 +502,15 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
                             lastFocusedCard = this
                             showPreview(item)
                         }
+                        setOnLongClickListener {
+                            val nowFav = WallpaperRepository.toggleFavorite(host, item)
+                            starBadge.visibility = if (nowFav) View.VISIBLE else View.GONE
+                            host.showToast(if (nowFav) "★ 已收藏「${item.title}」" else "已取消收藏「${item.title}」")
+                            if (currentSource == WallpaperSource.MINE) {
+                                loadCurrent(false)
+                            }
+                            true
+                        }
                     }
 
                     val iv = ImageView(context).apply {
@@ -443,17 +521,11 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
                         )
                     }
                     card.addView(iv)
+                    card.addView(starBadge)
 
-                    val badge = TextView(context).apply {
-                        text = item.resolutionText
-                        setTextColor(Color.WHITE)
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-                        typeface = Typeface.DEFAULT_BOLD
-                        setPadding(dp(6), dp(2), dp(6), dp(2))
-                        background = GradientDrawable().apply {
-                            cornerRadius = dp(6).toFloat()
-                            setColor(if (item.isLive) Color.parseColor("#CCEA580C") else Color.parseColor("#AA000000"))
-                        }
+                    // 右上角分辨率 / 已下载角标
+                    val badgeRow = LinearLayout(context).apply {
+                        orientation = LinearLayout.HORIZONTAL
                         layoutParams = FrameLayout.LayoutParams(
                             FrameLayout.LayoutParams.WRAP_CONTENT,
                             FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -463,7 +535,39 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
                             rightMargin = dp(6)
                         }
                     }
-                    card.addView(badge)
+                    if (item.downloaded || WallpaperRepository.isDownloaded(item.id)) {
+                        badgeRow.addView(
+                            TextView(context).apply {
+                                text = "已下载"
+                                setTextColor(Color.WHITE)
+                                setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+                                typeface = Typeface.DEFAULT_BOLD
+                                setPadding(dp(5), dp(2), dp(5), dp(2))
+                                background = GradientDrawable().apply {
+                                    cornerRadius = dp(6).toFloat()
+                                    setColor(Color.parseColor("#CC16A34A"))
+                                }
+                                layoutParams = LinearLayout.LayoutParams(
+                                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                                ).apply { rightMargin = dp(4) }
+                            },
+                        )
+                    }
+                    badgeRow.addView(
+                        TextView(context).apply {
+                            text = item.resolutionText
+                            setTextColor(Color.WHITE)
+                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+                            typeface = Typeface.DEFAULT_BOLD
+                            setPadding(dp(6), dp(2), dp(6), dp(2))
+                            background = GradientDrawable().apply {
+                                cornerRadius = dp(6).toFloat()
+                                setColor(if (item.isLive) Color.parseColor("#CCEA580C") else Color.parseColor("#AA000000"))
+                            }
+                        },
+                    )
+                    card.addView(badgeRow)
 
                     val caption = TextView(context).apply {
                         text = item.title
@@ -503,39 +607,40 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
                 gridContainer.addView(row)
             }
 
-            // 网格底部翻页条（方便往下滑到底直接点下一页/上一页/刷新）
-            val pagerRow = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER
-                clipChildren = false
-                clipToPadding = false
-                setPadding(dp(6), dp(10), dp(6), dp(14))
-            }
-            if (currentPage > 1) {
+            if (currentSource != WallpaperSource.MINE) {
+                val pagerRow = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER
+                    clipChildren = false
+                    clipToPadding = false
+                    setPadding(dp(6), dp(10), dp(6), dp(14))
+                }
+                if (currentPage > 1) {
+                    pagerRow.addView(
+                        makePill("← 上一页", isTopBar = false) {
+                            currentPage = (currentPage - 1).coerceAtLeast(1)
+                            WallpaperRepository.setPageFor(currentSource, currentPage)
+                            gridScroll.scrollTo(0, 0)
+                            loadCurrent(false)
+                        },
+                    )
+                }
                 pagerRow.addView(
-                    makePill("← 上一页", isTopBar = false) {
-                        currentPage = (currentPage - 1).coerceAtLeast(1)
+                    makePill("下一页 →", isTopBar = false, selectedProvider = { true }) {
+                        currentPage += 1
                         WallpaperRepository.setPageFor(currentSource, currentPage)
                         gridScroll.scrollTo(0, 0)
                         loadCurrent(false)
                     },
                 )
+                pagerRow.addView(
+                    makePill("手动刷新", isTopBar = false) {
+                        gridScroll.scrollTo(0, 0)
+                        loadCurrent(true)
+                    },
+                )
+                gridContainer.addView(pagerRow)
             }
-            pagerRow.addView(
-                makePill("下一页 →", isTopBar = false, selectedProvider = { true }) {
-                    currentPage += 1
-                    WallpaperRepository.setPageFor(currentSource, currentPage)
-                    gridScroll.scrollTo(0, 0)
-                    loadCurrent(false)
-                },
-            )
-            pagerRow.addView(
-                makePill("手动刷新", isTopBar = false) {
-                    gridScroll.scrollTo(0, 0)
-                    loadCurrent(true)
-                },
-            )
-            gridContainer.addView(pagerRow)
         }
 
         loadCurrent = { forceRefresh ->
@@ -550,31 +655,34 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
 
             if (cachedList != null) {
                 spinner.visibility = View.GONE
-                statusText.text = "${currentSource.label} · ${currentOrientation.label} · 第 $currentPage 页 · 共 ${cachedList.size} 张（已缓存，点「手动刷新」可重新拉取）"
+                statusText.text = "${currentSource.label} · ${currentOrientation.label} · 第 $currentPage 页 · 共 ${cachedList.size} 张（长按卡片收藏 ★，已缓存）"
                 renderGrid(cachedList)
             } else {
                 spinner.visibility = View.VISIBLE
-                statusText.text = "正在抓取「${currentSource.label} · ${currentOrientation.label}」第 $currentPage 页…"
+                statusText.text = "正在加载「${currentSource.label} · ${currentOrientation.label}」…"
                 uiScope.launch {
                     if (forceRefresh) {
                         WallpaperRepository.invalidate(currentSource, currentOrientation, currentPage)
                     }
                     val res = runCatching {
-                        WallpaperRepository.fetch(currentSource, currentOrientation, currentPage, forceRefresh)
+                        WallpaperRepository.fetch(host, currentSource, currentOrientation, currentPage, forceRefresh)
                     }
                     spinner.visibility = View.GONE
                     res.onSuccess { list ->
-                        statusText.text = "${currentSource.label} · ${currentOrientation.label} · 第 $currentPage 页 · 共 ${list.size} 张（点击预览 / 保存 / 设为应用壁纸）"
+                        statusText.text = if (currentSource == WallpaperSource.MINE) {
+                            "我的壁纸（收藏 ★ + 已下载）· 共 ${list.size} 张 · 长按卡片可取消收藏"
+                        } else {
+                            "${currentSource.label} · ${currentOrientation.label} · 第 $currentPage 页 · 共 ${list.size} 张（长按卡片收藏 ★）"
+                        }
                         renderGrid(list)
                     }.onFailure { err ->
-                        statusText.text = "抓取失败：${err.message ?: "网络异常"}，可点击「手动刷新」或切换其他壁纸源"
+                        statusText.text = "抓取失败：${err.message ?: "网络异常"}，可点击「手动刷新」或切换壁纸源"
                         renderGrid(emptyList())
                     }
                 }
             }
         }
 
-        // 填充平台胶囊
         WallpaperSource.entries.forEach { src ->
             val p = makePill(src.label, selectedProvider = { currentSource == src }) {
                 if (currentSource != src) {
@@ -588,7 +696,6 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
             topBar.addView(p)
         }
 
-        // 分隔线
         topBar.addView(
             View(context).apply {
                 setBackgroundColor(Color.parseColor("#33FFFFFF"))
@@ -599,7 +706,6 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
             },
         )
 
-        // 横竖屏过滤胶囊
         OrientationFilter.entries.forEach { ori ->
             val p = makePill(ori.label, selectedProvider = { currentOrientation == ori }) {
                 if (currentOrientation != ori) {
@@ -614,7 +720,6 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
             topBar.addView(p)
         }
 
-        // 分隔线
         topBar.addView(
             View(context).apply {
                 setBackgroundColor(Color.parseColor("#33FFFFFF"))
@@ -625,9 +730,9 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
             },
         )
 
-        // 顶部翻页与手动刷新按钮
         topBar.addView(
             makePill("上一页") {
+                if (currentSource == WallpaperSource.MINE) return@makePill
                 if (currentPage > 1) {
                     currentPage -= 1
                     gridScroll.scrollTo(0, 0)
@@ -646,6 +751,7 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
         topBar.addView(pageLabelPill)
         topBar.addView(
             makePill("下一页") {
+                if (currentSource == WallpaperSource.MINE) return@makePill
                 currentPage += 1
                 gridScroll.scrollTo(0, 0)
                 loadCurrent(false)
@@ -665,6 +771,8 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
     override fun onBackPressed(): Boolean {
         val ov = previewOverlay
         if (ov != null && ov.visibility == View.VISIBLE) {
+            runCatching { activePreviewVideo?.stopPlayback() }
+            activePreviewVideo = null
             ov.visibility = View.GONE
             lastFocusedCard?.requestFocus()
             return true
@@ -673,10 +781,11 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
     }
 
     override fun onDestroy() {
+        runCatching { activePreviewVideo?.stopPlayback() }
+        activePreviewVideo = null
         scope?.cancel()
         scope = null
         previewOverlay = null
         lastFocusedCard = null
-        // 注意：保留 WallpaperRepository 里的列表与缩略图缓存，切回壁纸 Tab 秒出不重复刷新
     }
 }

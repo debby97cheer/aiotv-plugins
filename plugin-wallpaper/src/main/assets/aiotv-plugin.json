@@ -2,8 +2,8 @@
   "id": "official.wallpaper",
   "tabLabel": "壁纸",
   "entryClass": "com.aiotvlauncher.plugin.wallpaper.WallpaperFeaturePlugin",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "author": "AioTV Official",
-  "description": "微软必应4K、Wallhaven、Pixiv二次元与真·动态航拍视频壁纸，支持缓存、翻页、保存本机与一键设为应用页壁纸",
+  "description": "微软必应4K无限历史、Wallhaven、Pixiv与真实风景动态视频壁纸，支持长按收藏★、已下载管理与一键设动态桌面",
   "minApiVersion": 1
 }
