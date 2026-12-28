@@ -39,7 +39,7 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
 
     override val id: String = "official.wallpaper"
     override val tabLabel: String = "壁纸"
-    override val version: String = "1.3.0"
+    override val version: String = "1.3.1"
     override val author: String = "AioTV Official"
     override val description: String = "国内直连4K(10大分类)、必应4K历史、Wallhaven、Pixiv与动态视频壁纸，内置DoH防污染、长按收藏★与一键设动态桌面"
 

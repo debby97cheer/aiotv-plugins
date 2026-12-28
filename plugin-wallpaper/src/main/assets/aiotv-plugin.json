@@ -2,7 +2,7 @@
   "id": "official.wallpaper",
   "tabLabel": "壁纸",
   "entryClass": "com.aiotvlauncher.plugin.wallpaper.WallpaperFeaturePlugin",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "author": "AioTV Official",
   "description": "国内直连4K(10大分类)、必应4K历史、Wallhaven、Pixiv与动态视频壁纸，内置DoH防污染、长按收藏★与一键设动态桌面",
   "minApiVersion": 1

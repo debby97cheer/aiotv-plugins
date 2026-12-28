@@ -540,6 +540,19 @@ fun LtxScreen(
                             }
                         }
                         webViewClient = object : WebViewClient() {
+                            override fun onReceivedError(
+                                view: WebView?,
+                                errorCode: Int,
+                                description: String?,
+                                failingUrl: String?,
+                            ) {
+                                super.onReceivedError(view, errorCode, description, failingUrl)
+                                if (failingUrl?.startsWith(LTX_ORIGIN, ignoreCase = true) == true) {
+                                    loadingCatalog = false
+                                    catalogError = "代理网络无法连接资源库（${description ?: "ERR $errorCode"}），请检查代理节点是否可用"
+                                }
+                            }
+
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 super.onPageFinished(view, url)
                                 webPageReady = true
@@ -552,18 +565,30 @@ fun LtxScreen(
                                     viewMode = LtxViewMode.WEBVIEW
                                     return
                                 }
-                                view?.evaluateJavascript(LTX_BRIDGE_JS) {
-                                    if (url?.startsWith(LTX_ORIGIN, ignoreCase = true) == true &&
-                                        viewMode == LtxViewMode.NATIVE
-                                    ) {
-                                        val cacheExpired = lastLoadedAtMs == 0L ||
-                                            (System.currentTimeMillis() - lastLoadedAtMs) >= LtxCatalogCache.FRESH_MS
-                                        if (catalogItems.isEmpty() || cacheExpired) {
-                                            requestCatalog(
-                                                initial = allActors.isEmpty(),
-                                                offset = pageOffset,
-                                                forceNetwork = true,
-                                            )
+                                if (url.isNullOrBlank() || !url.startsWith("https://", ignoreCase = true)) {
+                                    loadingCatalog = false
+                                    catalogError = "资源库未建立有效 HTTPS 安全连接（当前页：${url ?: "空"}），请检查代理节点或点击「打开原站网页」查看"
+                                    return
+                                }
+                                view?.evaluateJavascript("(function(){return !!(window.crypto && window.crypto.subtle);})()") { hasSubtle ->
+                                    if (hasSubtle?.trim() != "true") {
+                                        loadingCatalog = false
+                                        catalogError = "当前设备 WebView 未启用 WebCrypto（crypto.subtle 不可用，常见于系统 WebView 版本过旧或代理证书异常），请更新 Android System WebView 或点击「打开原站网页」直接浏览"
+                                        return@evaluateJavascript
+                                    }
+                                    view.evaluateJavascript(LTX_BRIDGE_JS) {
+                                        if (url.startsWith(LTX_ORIGIN, ignoreCase = true) &&
+                                            viewMode == LtxViewMode.NATIVE
+                                        ) {
+                                            val cacheExpired = lastLoadedAtMs == 0L ||
+                                                (System.currentTimeMillis() - lastLoadedAtMs) >= LtxCatalogCache.FRESH_MS
+                                            if (catalogItems.isEmpty() || cacheExpired) {
+                                                requestCatalog(
+                                                    initial = allActors.isEmpty(),
+                                                    offset = pageOffset,
+                                                    forceNetwork = true,
+                                                )
+                                            }
                                         }
                                     }
                                 }

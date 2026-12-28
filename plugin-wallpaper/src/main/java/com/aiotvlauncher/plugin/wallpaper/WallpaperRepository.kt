@@ -116,7 +116,10 @@ private object DohCompatDns : Dns {
 
     override fun lookup(hostname: String): List<InetAddress> {
         val sys = runCatching { Dns.SYSTEM.lookup(hostname) }.getOrNull().orEmpty()
-        // 检测是否命中常见运营商 DNS 污染段（31.13.x.x / 108.160.x.x / 69.171.x.x 等）
+        // 挂 Clash/Mihomo 透明代理时系统返回 198.18.x.x fake-IP，必须原样放行给代理，绝不能用 DoH 覆盖！
+        val isProxyFakeIp = sys.any { it.hostAddress.orEmpty().startsWith("198.18.") }
+        if (isProxyFakeIp) return sys
+        // 检测是否命中常见运营商 DNS 污染段（31.13.x.x / 69.171.x.x / 157.240.x.x 等）
         val looksPoisoned = sys.any { addr ->
             val ip = addr.hostAddress.orEmpty()
             ip.startsWith("31.13.") || ip.startsWith("69.171.") || ip.startsWith("157.240.")
@@ -158,12 +161,20 @@ internal object WallpaperRepository {
     private const val PREF_FAVS = "wallpaper_favorites_v1"
     private const val PREF_DOWNLOADS = "wallpaper_downloads_v1"
 
-    val http: OkHttpClient = OkHttpClient.Builder()
-        .dns(DohCompatDns)
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
+    /** 优先复用宿主 TlsCompat.builder()（自动跟随 App 设置的代理与 TLS 兼容），失败回退标准 OkHttpClient。 */
+    val http: OkHttpClient by lazy {
+        val builder = runCatching {
+            val cls = Class.forName("com.aiotvlauncher.data.net.TlsCompat")
+            val inst = cls.getField("INSTANCE").get(null)
+            cls.getMethod("builder").invoke(inst) as? OkHttpClient.Builder
+        }.getOrNull() ?: OkHttpClient.Builder()
+        builder
+            .dns(DohCompatDns)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(35, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
 
     /** 各平台专属细分分类 */
     fun subCategoriesFor(source: WallpaperSource): List<SubCategory> = when (source) {
