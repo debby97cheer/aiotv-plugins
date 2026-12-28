@@ -34,7 +34,7 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
 
     override val id: String = "official.wallpaper"
     override val tabLabel: String = "壁纸"
-    override val version: String = "1.1.0"
+    override val version: String = "1.1.1"
     override val author: String = "AioTV Official"
     override val description: String = "微软必应4K、Wallhaven、Pixiv二次元与真·动态航拍视频壁纸，支持缓存、翻页、保存本机与一键设为应用页壁纸"
 
@@ -116,11 +116,11 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
         statusRow.addView(statusText)
         mainCol.addView(statusRow)
 
-        // ── 壁纸网格滚动画布 ──
+        // ── 壁纸网格滚动画布（必须保持 clipChildren=true，严格建立按钮安全区，滑动绝不盖住顶部按钮） ──
         val gridScroll = ScrollView(context).apply {
             isVerticalScrollBarEnabled = false
-            clipChildren = false
-            clipToPadding = false
+            clipChildren = true
+            clipToPadding = true
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
@@ -131,7 +131,7 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
-            setPadding(dp(4), dp(4), dp(4), dp(12))
+            setPadding(dp(6), dp(8), dp(6), dp(14))
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
