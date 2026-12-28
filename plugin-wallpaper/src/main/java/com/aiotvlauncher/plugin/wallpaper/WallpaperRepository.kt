@@ -803,14 +803,21 @@ internal object WallpaperRepository {
             val videoId = imported.javaClass.getMethod("getId").invoke(imported) as? String
                 ?: error("无法获取视频壁纸 ID")
 
-            // 切回主线程更新 Compose 状态，确保切回「应用」Tab 立即触发 VideoWallpaper 动态循环播放
+            // 切回主线程更新 Compose 状态，自动开启「始终播放动态壁纸」（免等待静止倒计时），
+            // 确保切回「应用」Tab 立即 0 延迟动态循环播放
             withContext(Dispatchers.Main) {
+                runCatching {
+                    val settingsCls = context.classLoader.loadClass("app.orchard.tv.settings.AerialSettings")
+                    val settingsInst = settingsCls.getField("INSTANCE").get(null)
+                    settingsCls.getMethod("chooseWallpaperAlwaysMoves", Boolean::class.javaPrimitiveType)
+                        .invoke(settingsInst, true)
+                }
                 val wpCls = context.classLoader.loadClass("app.orchard.tv.wallpaper.Wallpapers")
                 val wpInstance = wpCls.getField("INSTANCE").get(null)
                 wpCls.getMethod("videosChanged").invoke(wpInstance)
                 wpCls.getMethod("select", String::class.java).invoke(wpInstance, "video:$videoId")
             }
-            return "已设为「应用」真·动态视频壁纸，切回应用页即可看到动态播放"
+            return "已设为「应用」真·动态视频壁纸并开启始终流畅播放，切回应用页即刻动起来"
         } finally {
             runCatching { tmp.delete() }
         }
