@@ -1,7 +1,7 @@
 {
     "schemaVersion":  1,
     "repository":  "https://github.com/debby97cheer/aiotv-plugins",
-    "updatedAt":  "2026-12-28T16:53:01+08:00",
+    "updatedAt":  "2026-12-28T18:13:37+08:00",
     "plugins":  [
                     {
                         "id":  "official.store",
@@ -155,6 +155,20 @@
                         "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-hongguo-v1.0.1.apk",
                         "sizeBytes":  3536034,
                         "sha256":  "615bd46f4c7d33ce3e2cc09ee57bceaecb71496907f895a9b4947f5a123c9301",
+                        "minApiVersion":  1
+                    },
+                    {
+                        "id":  "official.ltx",
+                        "name":  "资源库",
+                        "tabLabel":  "资源库",
+                        "category":  "扩展",
+                        "version":  "1.0.0",
+                        "author":  "AioTV Official",
+                        "description":  "原生遥控器资源库目录，点击海报自动以番号并发搜索扩展片源与 WeBox 脚本一键直连播放",
+                        "apkFile":  "aiotv-plugin-ltx-v1.0.0.apk",
+                        "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-ltx-v1.0.0.apk",
+                        "sizeBytes":  751498,
+                        "sha256":  "e9e72528dd815afcb1bda581d9636955ec9ac385895097e3d61e119cda450089",
                         "minApiVersion":  1
                     }
                 ]
