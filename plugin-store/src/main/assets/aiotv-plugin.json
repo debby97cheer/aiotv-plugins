@@ -1,0 +1,9 @@
+﻿{
+  "id": "official.store",
+  "tabLabel": "商店",
+  "entryClass": "com.aiotvlauncher.plugin.store.StoreFeaturePlugin",
+  "version": "1.0.0",
+  "author": "AioTV Official",
+  "description": "Open Shelf 开源应用商店，按需发现并安装电视端开源应用",
+  "minApiVersion": 1
+}

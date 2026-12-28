@@ -1,0 +1,9 @@
+﻿{
+  "id": "official.douyin",
+  "tabLabel": "抖音",
+  "entryClass": "com.aiotvlauncher.plugin.douyin.DouyinFeaturePlugin",
+  "version": "1.0.0",
+  "author": "AioTV Official",
+  "description": "竖屏/大屏短视频刷流与预加载",
+  "minApiVersion": 1
+}

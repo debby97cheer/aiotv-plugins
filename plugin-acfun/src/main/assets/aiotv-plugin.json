@@ -1,0 +1,9 @@
+﻿{
+  "id": "official.acfun",
+  "tabLabel": "A站",
+  "entryClass": "com.aiotvlauncher.plugin.acfun.AcFunFeaturePlugin",
+  "version": "1.0.0",
+  "author": "AioTV Official",
+  "description": "AcFun 热门稿件与弹幕播放",
+  "minApiVersion": 1
+}

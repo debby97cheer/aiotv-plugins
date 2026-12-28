@@ -1,0 +1,9 @@
+﻿{
+  "id": "official.hongguo",
+  "tabLabel": "红果",
+  "entryClass": "com.aiotvlauncher.plugin.hongguo.HongguoFeaturePlugin",
+  "version": "1.0.0",
+  "author": "AioTV Official",
+  "description": "红果短剧榜单、多维筛选与全集连播",
+  "minApiVersion": 1
+}

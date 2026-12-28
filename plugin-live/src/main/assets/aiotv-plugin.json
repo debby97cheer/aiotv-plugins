@@ -1,0 +1,9 @@
+﻿{
+  "id": "official.live",
+  "tabLabel": "直播",
+  "entryClass": "com.aiotvlauncher.plugin.live.LiveFeaturePlugin",
+  "version": "1.0.0",
+  "author": "AioTV Official",
+  "description": "M3U/TXT 电视直播源、自定义 UA 与后台测速",
+  "minApiVersion": 1
+}

@@ -1,0 +1,9 @@
+﻿{
+  "id": "official.reader",
+  "tabLabel": "阅读",
+  "entryClass": "com.aiotvlauncher.plugin.reader.ReaderFeaturePlugin",
+  "version": "1.0.0",
+  "author": "AioTV Official",
+  "description": "Legado 书源、本地 TXT / EPUB / CBZ 漫画阅读",
+  "minApiVersion": 1
+}

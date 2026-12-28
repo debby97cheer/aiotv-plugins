@@ -1,0 +1,9 @@
+﻿{
+  "id": "official.drama",
+  "tabLabel": "短剧",
+  "entryClass": "com.aiotvlauncher.plugin.drama.DramaFeaturePlugin",
+  "version": "1.0.0",
+  "author": "AioTV Official",
+  "description": "自定义苹果CMS / JSON 短剧站源聚合",
+  "minApiVersion": 1
+}

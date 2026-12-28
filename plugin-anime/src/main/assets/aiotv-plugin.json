@@ -1,0 +1,9 @@
+﻿{
+  "id": "official.anime",
+  "tabLabel": "动漫",
+  "entryClass": "com.aiotvlauncher.plugin.anime.AnimeFeaturePlugin",
+  "version": "1.0.0",
+  "author": "AioTV Official",
+  "description": "Bangumi 番剧目录、追番时间表与多源看番",
+  "minApiVersion": 1
+}

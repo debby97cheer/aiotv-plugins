@@ -1,0 +1,9 @@
+﻿{
+  "id": "official.music",
+  "tabLabel": "音乐",
+  "entryClass": "com.aiotvlauncher.plugin.music.MusicFeaturePlugin",
+  "version": "1.0.0",
+  "author": "AioTV Official",
+  "description": "沉浸歌词、动态封面、多音源与锁屏播放",
+  "minApiVersion": 1
+}

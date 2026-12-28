@@ -1,0 +1,9 @@
+﻿{
+  "id": "official.bili",
+  "tabLabel": "B站",
+  "entryClass": "com.aiotvlauncher.plugin.bili.BiliFeaturePlugin",
+  "version": "1.0.0",
+  "author": "AioTV Official",
+  "description": "哔哩哔哩热门分区、弹幕与高清直连播放",
+  "minApiVersion": 1
+}
