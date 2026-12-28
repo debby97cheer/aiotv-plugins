@@ -67,6 +67,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -336,7 +337,7 @@ fun LtxScreen(
     Column(
         modifier
             .fillMaxSize()
-            .background(Color(0xFF0F1013))
+            .background(Palette.Ink)
             .padding(horizontal = Metrics.pagePad(), vertical = 8.dp),
     ) {
         // 顶部紧凑工具栏（竖屏支持横滑，避免按钮裁切）
@@ -414,7 +415,7 @@ fun LtxScreen(
             val webViewBlocked = remember { com.aiotvlauncher.data.js.WebViewGuard.blockReason(context) }
             if (webViewBlocked != null) {
                 if (showWeb) {
-                    Box(Modifier.fillMaxSize().background(Color(0xFF0B0D12)), contentAlignment = Alignment.Center) {
+                    Box(Modifier.fillMaxSize().background(Palette.Ink), contentAlignment = Alignment.Center) {
                         Text(
                             "$webViewBlocked\n请稍候重试或在系统设置中更新 Android System WebView。",
                             color = Palette.TextSecondary,
@@ -424,10 +425,16 @@ fun LtxScreen(
                 }
             } else {
             AndroidView(
-                modifier = if (showWeb) Modifier.fillMaxSize() else Modifier.size(1.dp).alpha(0f),
+                modifier = (if (showWeb) Modifier.fillMaxSize() else Modifier.size(1.dp).alpha(0f))
+                    .focusProperties { canFocus = showWeb },
                 update = { wv ->
                     wv.isFocusable = showWeb
                     wv.isFocusableInTouchMode = showWeb
+                    wv.descendantFocusability = if (showWeb) {
+                        ViewGroup.FOCUS_AFTER_DESCENDANTS
+                    } else {
+                        ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                    }
                 },
                 factory = { ctx ->
                     WebView(ctx).apply {

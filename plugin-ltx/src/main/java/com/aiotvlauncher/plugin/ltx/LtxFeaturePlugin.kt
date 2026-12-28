@@ -14,7 +14,7 @@ import com.aiotvlauncher.plugin.sdk.AioHostContext
 class LtxFeaturePlugin : AioFeaturePlugin {
     override val id: String = "official.ltx"
     override val tabLabel: String = "资源库"
-    override val version: String = "1.0.1"
+    override val version: String = "1.0.2"
     override val author: String = "AioTV Official"
     override val description: String = "原生遥控器资源库目录，点击海报自动以番号并发搜索扩展片源与 WeBox 脚本一键直连播放"
 
