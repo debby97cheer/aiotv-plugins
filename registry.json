@@ -1,7 +1,7 @@
 {
     "schemaVersion":  1,
     "repository":  "https://github.com/debby97cheer/aiotv-plugins",
-    "updatedAt":  "2026-12-28T16:23:54+08:00",
+    "updatedAt":  "2026-12-28T16:32:28+08:00",
     "plugins":  [
                     {
                         "id":  "official.store",
@@ -148,13 +148,13 @@
                         "name":  "高清壁纸",
                         "tabLabel":  "壁纸",
                         "category":  "工具",
-                        "version":  "1.2.0",
+                        "version":  "1.2.1",
                         "author":  "AioTV Official",
                         "description":  "微软必应4K无限历史、Wallhaven、Pixiv与真实风景动态视频壁纸，支持长按收藏★、已下载管理与一键设动态桌面",
-                        "apkFile":  "aiotv-plugin-wallpaper-v1.2.0.apk",
-                        "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-wallpaper-v1.2.0.apk",
-                        "sizeBytes":  694024,
-                        "sha256":  "11a1792a43e1bf796513efe6205341e791a4e23c13502faf599247b9bec8e349",
+                        "apkFile":  "aiotv-plugin-wallpaper-v1.2.1.apk",
+                        "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-wallpaper-v1.2.1.apk",
+                        "sizeBytes":  695657,
+                        "sha256":  "24c5b9e20e4566890ef8792bd850ef0714ef7d46e84787cd740c02001a769ebb",
                         "minApiVersion":  1
                     }
                 ]

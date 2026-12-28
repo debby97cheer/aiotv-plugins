@@ -26,12 +26,12 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 internal enum class WallpaperSource(val label: String) {
-    BING("微软必应 4K"),
-    WALLHAVEN("Wallhaven 精选"),
-    ANIME("二次元 4K"),
-    PIXIV("Pixiv 精选"),
-    LIVE("动态风景 1080P"),
-    MINE("我的 · 收藏/下载"),
+    BING("必应4K"),
+    WALLHAVEN("Wallhaven"),
+    ANIME("二次元"),
+    PIXIV("Pixiv"),
+    LIVE("动态壁纸"),
+    MINE("我的★"),
 }
 
 internal enum class OrientationFilter(val label: String) {
@@ -551,10 +551,10 @@ internal object WallpaperRepository {
                     source = "Mixkit $cnCat",
                     thumbUrl = "https://assets.mixkit.co/videos/$vidId/$vidId-thumb-720-0.jpg",
                     fullUrl = "https://assets.mixkit.co/videos/$vidId/$vidId-thumb-720-0.jpg",
-                    videoUrl = "https://assets.mixkit.co/videos/$vidId/$vidId-1080.mp4",
-                    width = 1920,
-                    height = 1080,
-                    author = "Mixkit 1080P",
+                    videoUrl = "https://assets.mixkit.co/videos/$vidId/$vidId-720.mp4",
+                    width = 1280,
+                    height = 720,
+                    author = "Mixkit HD",
                 )
             }
         }.getOrDefault(emptyList())
@@ -698,13 +698,50 @@ internal object WallpaperRepository {
         }
     }
 
+    /**
+     * 快速下载轻量预览视频到缓存目录（优先 -360.mp4 约 1~2MB，失败回退 -720.mp4），
+     * 避免 VideoView 裸连远程 URL 被拦截或在缓冲期挖出纯黑区域。
+     */
+    suspend fun fetchPreviewVideoFile(context: Context, item: WallpaperItem): File? = withContext(Dispatchers.IO) {
+        val rawUrl = item.videoUrl ?: return@withContext null
+        val previewDir = File(context.cacheDir, "wp_vid_preview").apply { mkdirs() }
+        val cached = File(previewDir, "${item.id.replace(Regex("[^a-zA-Z0-9_-]"), "_")}.mp4")
+        if (cached.isFile && cached.length() > 10_000L) return@withContext cached
+
+        val fastUrl = rawUrl.replace("-720.mp4", "-360.mp4").replace("-1080.mp4", "-360.mp4")
+        val candidates = listOf(fastUrl, rawUrl).distinct()
+        val tmp = File(previewDir, "tmp_${System.currentTimeMillis()}.mp4")
+        try {
+            for (u in candidates) {
+                val ok = runCatching {
+                    val req = Request.Builder().url(u).header("User-Agent", UA).get().build()
+                    http.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use false
+                        val body = resp.body ?: return@use false
+                        body.byteStream().use { input ->
+                            tmp.outputStream().use { out -> input.copyTo(out) }
+                        }
+                        tmp.length() > 10_000L
+                    }
+                }.getOrDefault(false)
+                if (ok) {
+                    tmp.copyTo(cached, overwrite = true)
+                    return@withContext cached
+                }
+            }
+            null
+        } finally {
+            runCatching { tmp.delete() }
+        }
+    }
+
     private suspend fun applyLiveVideoToDesktop(
         context: Context,
         item: WallpaperItem,
         onProgress: (String) -> Unit,
     ): String {
         val primaryUrl = item.videoUrl ?: error("缺少动态视频地址")
-        val fallbackUrl = primaryUrl.replace("-1080.mp4", "-720.mp4")
+        val fallbackUrl = primaryUrl.replace("-720.mp4", "-360.mp4").replace("-1080.mp4", "-720.mp4")
         val urls = listOf(primaryUrl, fallbackUrl).distinct()
 
         val tmp = File(context.cacheDir, "live_wp_${System.currentTimeMillis()}.mp4")

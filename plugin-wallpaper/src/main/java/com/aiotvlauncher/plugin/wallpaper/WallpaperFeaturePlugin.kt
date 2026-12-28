@@ -11,6 +11,7 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
@@ -38,7 +39,7 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
 
     override val id: String = "official.wallpaper"
     override val tabLabel: String = "壁纸"
-    override val version: String = "1.2.0"
+    override val version: String = "1.2.1"
     override val author: String = "AioTV Official"
     override val description: String = "微软必应4K无限历史、Wallhaven、Pixiv与真实风景动态视频壁纸，支持长按收藏★、已下载管理与一键设动态桌面"
 
@@ -83,7 +84,18 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
         }
         root.addView(mainCol)
 
-        // ── 顶部控制条 ──
+        // ── 顶部控制条（实底 + Z 轴置顶，绝不被下方滚动壁纸遮挡） ──
+        val headerBlock = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0A0D14"))
+            translationZ = dp(8).toFloat()
+            clipChildren = false
+            clipToPadding = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+        }
         val topScroll = HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
             clipChildren = false
@@ -98,35 +110,38 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
             gravity = Gravity.CENTER_VERTICAL
             clipChildren = false
             clipToPadding = false
-            setPadding(dp(6), dp(6), dp(6), dp(6))
+            setPadding(dp(4), dp(5), dp(4), dp(5))
         }
         topScroll.addView(topBar)
-        mainCol.addView(topScroll)
+        headerBlock.addView(topScroll)
 
         // 状态提示条
         val statusRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(6), dp(4), dp(6), dp(6))
+            setPadding(dp(4), dp(2), dp(4), dp(6))
         }
         val spinner = ProgressBar(context, null, android.R.attr.progressBarStyleSmall).apply {
             visibility = View.GONE
         }
         val statusText = TextView(context).apply {
             setTextColor(Color.parseColor("#9AA4B2"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(dp(8), 0, 0, 0)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setPadding(dp(6), 0, 0, 0)
             text = "正在加载高清壁纸…"
         }
         statusRow.addView(spinner)
         statusRow.addView(statusText)
-        mainCol.addView(statusRow)
+        headerBlock.addView(statusRow)
+        mainCol.addView(headerBlock)
 
-        // ── 壁纸网格滚动画布（严格 clipChildren=true，滑动绝不遮挡顶部按钮） ──
+        // ── 壁纸网格滚动画布（硬件级矩形视口硬裁切，向上滑动绝不越界盖住顶部按钮或顶栏） ──
         val gridScroll = ScrollView(context).apply {
             isVerticalScrollBarEnabled = false
             clipChildren = true
             clipToPadding = true
+            outlineProvider = ViewOutlineProvider.BOUNDS
+            clipToOutline = true
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
@@ -149,6 +164,7 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
         // ── 预览浮层 ──
         val overlay = FrameLayout(context).apply {
             setBackgroundColor(Color.parseColor("#F5080B12"))
+            translationZ = dp(16).toFloat()
             visibility = View.GONE
             isClickable = true
             isFocusable = true
@@ -195,16 +211,16 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
             return TextView(context).apply {
                 this.text = text
                 setTextColor(Color.parseColor("#F4F7FB"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isTopBar) 12f else 13f)
                 typeface = Typeface.DEFAULT_BOLD
-                setPadding(dp(14), dp(8), dp(14), dp(8))
+                setPadding(dp(if (isTopBar) 11 else 14), dp(if (isTopBar) 6 else 8), dp(if (isTopBar) 11 else 14), dp(if (isTopBar) 6 else 8))
                 isFocusable = true
                 isFocusableInTouchMode = true
                 background = pillDrawable(selectedProvider(), false)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply { rightMargin = dp(8) }
+                ).apply { rightMargin = dp(if (isTopBar) 6 else 8) }
                 setOnFocusChangeListener { v, hasFocus ->
                     v.background = pillDrawable(selectedProvider(), hasFocus)
                     v.animate().scaleX(if (hasFocus) 1.04f else 1f).scaleY(if (hasFocus) 1.04f else 1f).setDuration(100).start()
@@ -229,7 +245,7 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
         fun refreshTopPillStyles() {
             sourcePills.forEach { (src, tv) -> tv.background = pillDrawable(src == currentSource, tv.isFocused) }
             orientPills.forEach { (ori, tv) -> tv.background = pillDrawable(ori == currentOrientation, tv.isFocused) }
-            pageLabelPill.text = if (currentSource == WallpaperSource.MINE) "我的" else "第 $currentPage 页"
+            pageLabelPill.text = if (currentSource == WallpaperSource.MINE) "我的" else "$currentPage"
         }
 
         fun showPreview(item: WallpaperItem) {
@@ -272,9 +288,10 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
             }
             mediaHolder.addView(fullImg)
 
-            // 动态壁纸：点开即在预览框内直接自动静音循环播放动态画面（无需再点全屏预览）
+            // 动态壁纸：先完整展示高清封面（绝不黑屏），后台用 OkHttp 秒下轻量缓存文件到本地后再显示 VideoView 丝滑循环播放
             if (item.isLive && !item.videoUrl.isNullOrBlank()) {
                 val vv = VideoView(context).apply {
+                    visibility = View.GONE
                     layoutParams = FrameLayout.LayoutParams(
                         FrameLayout.LayoutParams.MATCH_PARENT,
                         FrameLayout.LayoutParams.MATCH_PARENT,
@@ -288,21 +305,25 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
                         start()
                     }
                     setOnErrorListener { _, _, _ ->
-                        // 1080p 失败时自动回退 720p 流畅动态流
-                        val fallback = item.videoUrl.replace("-1080.mp4", "-720.mp4")
-                        if (tag != "retried" && fallback != item.videoUrl) {
-                            tag = "retried"
-                            setVideoURI(Uri.parse(fallback))
-                            true
-                        } else {
-                            loadingBar.visibility = View.GONE
-                            true
-                        }
+                        loadingBar.visibility = View.GONE
+                        visibility = View.GONE
+                        fullImg.visibility = View.VISIBLE
+                        true
                     }
                 }
                 activePreviewVideo = vv
                 mediaHolder.addView(vv)
-                vv.setVideoURI(Uri.parse(item.videoUrl))
+                uiScope.launch {
+                    val file = WallpaperRepository.fetchPreviewVideoFile(context, item)
+                    if (activePreviewVideo !== vv) return@launch
+                    if (file != null && file.isFile) {
+                        vv.visibility = View.VISIBLE
+                        vv.setVideoPath(file.absolutePath)
+                    } else {
+                        loadingBar.visibility = View.GONE
+                        host.showToast("动态预览加载超时，可直接点击「设为应用页动态壁纸」")
+                    }
+                }
             }
 
             mediaHolder.addView(loadingBar)
@@ -731,7 +752,7 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
         )
 
         topBar.addView(
-            makePill("上一页") {
+            makePill("◀") {
                 if (currentSource == WallpaperSource.MINE) return@makePill
                 if (currentPage > 1) {
                     currentPage -= 1
@@ -743,14 +764,14 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
             },
         )
         pageLabelPill = TextView(context).apply {
-            text = "第 $currentPage 页"
+            text = "$currentPage"
             setTextColor(Color.parseColor("#9AA4B2"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            setPadding(dp(4), 0, dp(10), 0)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(dp(2), 0, dp(8), 0)
         }
         topBar.addView(pageLabelPill)
         topBar.addView(
-            makePill("下一页") {
+            makePill("▶") {
                 if (currentSource == WallpaperSource.MINE) return@makePill
                 currentPage += 1
                 gridScroll.scrollTo(0, 0)
@@ -758,7 +779,7 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
             },
         )
         topBar.addView(
-            makePill("手动刷新") {
+            makePill("↻") {
                 gridScroll.scrollTo(0, 0)
                 loadCurrent(true)
             },
