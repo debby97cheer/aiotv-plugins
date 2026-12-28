@@ -1,7 +1,7 @@
 {
     "schemaVersion":  1,
     "repository":  "https://github.com/debby97cheer/aiotv-plugins",
-    "updatedAt":  "2026-12-28T21:57:06+08:00",
+    "updatedAt":  "2026-12-28T22:12:17+08:00",
     "plugins":  [
                     {
                         "id":  "official.store",
@@ -158,20 +158,6 @@
                         "minApiVersion":  1
                     },
                     {
-                        "id":  "official.ktv",
-                        "name":  "AURORA KTV",
-                        "tabLabel":  "KTV",
-                        "category":  "影音",
-                        "version":  "1.0.1",
-                        "author":  "AioTV Official",
-                        "description":  "全内嵌家庭KTV点歌台：对齐宿主Compose BOM、关闭R8防冲突、预加载c++_shared（需主壳 v1.3.10+）",
-                        "apkFile":  "aiotv-plugin-ktv-v1.0.1.apk",
-                        "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-ktv-v1.0.1.apk",
-                        "sizeBytes":  29244520,
-                        "sha256":  "850e8ba9a26e746966da722b68a0abcb3da4f11cb9b145d3d5a37f66b814ae66",
-                        "minApiVersion":  1
-                    },
-                    {
                         "id":  "official.ltx",
                         "name":  "资源库",
                         "tabLabel":  "资源库",
@@ -183,6 +169,20 @@
                         "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-ltx-v1.0.2.apk",
                         "sizeBytes":  752822,
                         "sha256":  "0e3687e8fc57a6dde5564c113aef0034cb901607a0efa0af8c0fe117ba1e3a0d",
+                        "minApiVersion":  1
+                    },
+                    {
+                        "id":  "official.ktv",
+                        "name":  "AURORA KTV",
+                        "tabLabel":  "KTV",
+                        "category":  "影音",
+                        "version":  "1.0.2",
+                        "author":  "AioTV Official",
+                        "description":  "全内嵌家庭KTV点歌台：移除j、C++低延迟混响、USB/手机当麦、扫码点歌与录音试听导出（需主壳 v1.3.10+）",
+                        "apkFile":  "aiotv-plugin-ktv-v1.0.2.apk",
+                        "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-ktv-v1.0.2.apk",
+                        "sizeBytes":  28949457,
+                        "sha256":  "9b009f427a2b342c829466f96c8915d8aefc272ba1d877fb1e2fe0edcfde7093",
                         "minApiVersion":  1
                     }
                 ]
