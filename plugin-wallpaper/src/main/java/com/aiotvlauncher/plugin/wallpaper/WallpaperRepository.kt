@@ -15,6 +15,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -22,17 +23,21 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
+import java.net.InetAddress
+import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 internal enum class WallpaperSource(val label: String) {
+    CN4K("国内4K"),
     BING("必应4K"),
     WALLHAVEN("Wallhaven"),
-    ANIME("二次元"),
     PIXIV("Pixiv"),
     LIVE("动态壁纸"),
     MINE("我的★"),
 }
+
+internal data class SubCategory(val key: String, val label: String)
 
 internal enum class OrientationFilter(val label: String) {
     ALL("全部"),
@@ -56,9 +61,9 @@ internal data class WallpaperItem(
     val isLive: Boolean get() = !videoUrl.isNullOrBlank()
     val resolutionText: String
         get() = when {
-            isLive -> "动态 1080P"
+            isLive -> "动态 HD"
             width > 0 && height > 0 -> "${width}×${height}"
-            else -> "HD"
+            else -> "4K"
         }
 
     fun toJson(): JSONObject = JSONObject().apply {
@@ -98,6 +103,54 @@ internal data class WallpaperItem(
     }
 }
 
+/**
+ * 阿里 DoH 防 DNS 污染解析器：解决国内直连 wallhaven.cc / lolicon / mixkit 等域名时
+ * 运营商返回 31.13.x.x 等污染假 IP 导致 12 秒超时的问题。
+ */
+private object DohCompatDns : Dns {
+    private val dohClient = OkHttpClient.Builder()
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(4, TimeUnit.SECONDS)
+        .build()
+    private val cache = ConcurrentHashMap<String, List<InetAddress>>()
+
+    override fun lookup(hostname: String): List<InetAddress> {
+        val sys = runCatching { Dns.SYSTEM.lookup(hostname) }.getOrNull().orEmpty()
+        // 检测是否命中常见运营商 DNS 污染段（31.13.x.x / 108.160.x.x / 69.171.x.x 等）
+        val looksPoisoned = sys.any { addr ->
+            val ip = addr.hostAddress.orEmpty()
+            ip.startsWith("31.13.") || ip.startsWith("69.171.") || ip.startsWith("157.240.")
+        }
+        if (sys.isNotEmpty() && !looksPoisoned) return sys
+
+        cache[hostname]?.let { if (it.isNotEmpty()) return it }
+        val resolved = queryAliDoh(hostname)
+        if (resolved.isNotEmpty()) {
+            cache[hostname] = resolved
+            return resolved
+        }
+        return if (sys.isNotEmpty()) sys else Dns.SYSTEM.lookup(hostname)
+    }
+
+    private fun queryAliDoh(host: String): List<InetAddress> = runCatching {
+        val url = "https://223.5.5.5/resolve?name=${URLEncoder.encode(host, "UTF-8")}&type=A"
+        val req = Request.Builder().url(url).get().build()
+        dohClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@use emptyList()
+            val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("Answer") ?: return@use emptyList()
+            val out = ArrayList<InetAddress>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                if (o.optInt("type") == 1) {
+                    val ip = o.optString("data").trim()
+                    if (ip.isNotEmpty()) runCatching { out += InetAddress.getByName(ip) }
+                }
+            }
+            out
+        }
+    }.getOrDefault(emptyList())
+}
+
 internal object WallpaperRepository {
 
     private const val UA =
@@ -106,32 +159,90 @@ internal object WallpaperRepository {
     private const val PREF_DOWNLOADS = "wallpaper_downloads_v1"
 
     val http: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
+        .dns(DohCompatDns)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
-    /** 进程级壁纸列表缓存（切 Tab / 切源 0ms 瞬出）。 */
+    /** 各平台专属细分分类 */
+    fun subCategoriesFor(source: WallpaperSource): List<SubCategory> = when (source) {
+        WallpaperSource.CN4K -> listOf(
+            SubCategory("36", "4K专区"),
+            SubCategory("9", "风景大片"),
+            SubCategory("26", "动漫卡通"),
+            SubCategory("5", "游戏壁纸"),
+            SubCategory("15", "小清新"),
+            SubCategory("12", "汽车天下"),
+            SubCategory("10", "炫酷时尚"),
+            SubCategory("14", "萌宠动物"),
+            SubCategory("7", "影视剧照"),
+            SubCategory("6", "美女模特"),
+        )
+        WallpaperSource.BING -> listOf(
+            SubCategory("latest", "最新精选"),
+            SubCategory("archive", "历史4K存档"),
+        )
+        WallpaperSource.WALLHAVEN -> listOf(
+            SubCategory("general", "综合4K"),
+            SubCategory("anime", "二次元"),
+            SubCategory("people", "人物写真"),
+            SubCategory("random", "随机发现"),
+        )
+        WallpaperSource.PIXIV -> listOf(
+            SubCategory("", "热门精选"),
+            SubCategory("风景", "风景插画"),
+            SubCategory("少女", "二次元少女"),
+            SubCategory("星空", "星空夜景"),
+            SubCategory("赛博朋克", "赛博朋克"),
+            SubCategory("白发", "纯白唯美"),
+        )
+        WallpaperSource.LIVE -> listOf(
+            SubCategory("nature", "自然风景"),
+            SubCategory("sky", "云海天空"),
+            SubCategory("sea", "海洋浪花"),
+            SubCategory("city", "城市光影"),
+            SubCategory("mountain", "雪山群峰"),
+        )
+        WallpaperSource.MINE -> listOf(
+            SubCategory("all", "全部"),
+            SubCategory("fav", "已收藏 ★"),
+            SubCategory("dl", "已下载"),
+        )
+    }
+
     private val listCache = ConcurrentHashMap<String, List<WallpaperItem>>()
 
-    /** 进程级缩略图 LRU 缓存（32 MB）。 */
     val thumbCache: LruCache<String, Bitmap> = object : LruCache<String, Bitmap>(32 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
     }
 
-    /** Bing 全量历史 4K 存档缓存（上千张 3840x2160）。 */
     @Volatile
     private var bingArchiveCache: List<WallpaperItem>? = null
 
-    /** 持久化收藏与下载记录内存镜像。 */
     private val favItems = LinkedHashMap<String, WallpaperItem>()
     private val downloadItems = LinkedHashMap<String, WallpaperItem>()
     @Volatile
     private var prefsLoaded = false
 
-    var lastSource: WallpaperSource = WallpaperSource.BING
+    /** 默认进入国内直连秒开的「国内4K」源，避免未挂代理的用户一进页就遇到海外源超时。 */
+    var lastSource: WallpaperSource = WallpaperSource.CN4K
     var lastOrientation: OrientationFilter = OrientationFilter.ALL
+    val subCatBySource = ConcurrentHashMap<WallpaperSource, String>()
     val pageBySource = ConcurrentHashMap<WallpaperSource, Int>()
+
+    fun currentSubCatFor(source: WallpaperSource): String =
+        subCatBySource[source] ?: subCategoriesFor(source).first().key
+
+    fun setSubCatFor(source: WallpaperSource, key: String) {
+        subCatBySource[source] = key
+    }
+
+    fun currentPageFor(source: WallpaperSource): Int = pageBySource[source] ?: 1
+
+    fun setPageFor(source: WallpaperSource, page: Int) {
+        pageBySource[source] = page.coerceAtLeast(1)
+    }
 
     fun ensurePrefsLoaded(host: AioHostContext) {
         if (prefsLoaded) return
@@ -154,7 +265,6 @@ internal object WallpaperRepository {
                 favItems.remove(item.id)
                 added = false
             } else {
-                // 新收藏放最前面
                 val copy = LinkedHashMap<String, WallpaperItem>()
                 copy[item.id] = item
                 copy.putAll(favItems)
@@ -179,14 +289,17 @@ internal object WallpaperRepository {
         }
     }
 
-    /** 合并展示「我的：已收藏 + 已下载」壁纸（去重，保留收藏与下载状态）。 */
-    fun getMineItems(host: AioHostContext, orientation: OrientationFilter): List<WallpaperItem> {
+    fun getMineItems(host: AioHostContext, subCat: String, orientation: OrientationFilter): List<WallpaperItem> {
         ensurePrefsLoaded(host)
         val merged = LinkedHashMap<String, WallpaperItem>()
         synchronized(this) {
-            favItems.values.forEach { merged[it.id] = it.copy(downloaded = downloadItems.containsKey(it.id)) }
-            downloadItems.values.forEach { item ->
-                if (!merged.containsKey(item.id)) merged[item.id] = item.copy(downloaded = true)
+            if (subCat != "dl") {
+                favItems.values.forEach { merged[it.id] = it.copy(downloaded = downloadItems.containsKey(it.id)) }
+            }
+            if (subCat != "fav") {
+                downloadItems.values.forEach { item ->
+                    if (!merged.containsKey(item.id)) merged[item.id] = item.copy(downloaded = true)
+                }
             }
         }
         return merged.values.filter { matchesOrientation(it, orientation) }
@@ -214,46 +327,41 @@ internal object WallpaperRepository {
         OrientationFilter.PORTRAIT -> item.width > 0 && item.height > 0 && item.height > item.width
     }
 
-    fun currentPageFor(source: WallpaperSource): Int = pageBySource[source] ?: 1
+    private fun cacheKey(source: WallpaperSource, subCat: String, orientation: OrientationFilter, page: Int): String =
+        "${source.name}|$subCat|${orientation.name}|$page"
 
-    fun setPageFor(source: WallpaperSource, page: Int) {
-        pageBySource[source] = page.coerceAtLeast(1)
-    }
-
-    private fun cacheKey(source: WallpaperSource, orientation: OrientationFilter, page: Int): String =
-        "${source.name}|${orientation.name}|$page"
-
-    fun getCached(source: WallpaperSource, orientation: OrientationFilter, page: Int): List<WallpaperItem>? {
+    fun getCached(source: WallpaperSource, subCat: String, orientation: OrientationFilter, page: Int): List<WallpaperItem>? {
         if (source == WallpaperSource.MINE) return null
-        return listCache[cacheKey(source, orientation, page)]
+        return listCache[cacheKey(source, subCat, orientation, page)]
     }
 
-    fun invalidate(source: WallpaperSource, orientation: OrientationFilter, page: Int) {
-        listCache.remove(cacheKey(source, orientation, page))
+    fun invalidate(source: WallpaperSource, subCat: String, orientation: OrientationFilter, page: Int) {
+        listCache.remove(cacheKey(source, subCat, orientation, page))
         if (source == WallpaperSource.BING) bingArchiveCache = null
     }
 
     suspend fun fetch(
         host: AioHostContext,
         source: WallpaperSource,
+        subCat: String,
         orientation: OrientationFilter,
         page: Int,
         forceRefresh: Boolean = false,
     ): List<WallpaperItem> = withContext(Dispatchers.IO) {
         if (source == WallpaperSource.MINE) {
-            return@withContext getMineItems(host, orientation)
+            return@withContext getMineItems(host, subCat, orientation)
         }
-        val key = cacheKey(source, orientation, page)
+        val key = cacheKey(source, subCat, orientation, page)
         if (!forceRefresh) {
             listCache[key]?.let { if (it.isNotEmpty()) return@withContext it }
         }
         val list = when (source) {
-            WallpaperSource.BING -> fetchBingPaged(page)
-            WallpaperSource.WALLHAVEN -> fetchWallhaven(anime = false, orientation = orientation, page = page)
-            WallpaperSource.ANIME -> fetchWallhaven(anime = true, orientation = orientation, page = page)
-            WallpaperSource.PIXIV -> fetchPixivFullPage(orientation)
-            WallpaperSource.LIVE -> fetchMixkitLiveVideos(page)
-            WallpaperSource.MINE -> getMineItems(host, orientation)
+            WallpaperSource.CN4K -> fetchCn360(subCat, page)
+            WallpaperSource.BING -> fetchBingPaged(subCat, page)
+            WallpaperSource.WALLHAVEN -> fetchWallhaven(subCat, orientation, page)
+            WallpaperSource.PIXIV -> fetchPixivFullPage(subCat, orientation)
+            WallpaperSource.LIVE -> fetchMixkitLiveVideos(subCat, page)
+            WallpaperSource.MINE -> getMineItems(host, subCat, orientation)
         }
         if (list.isNotEmpty()) {
             listCache[key] = list
@@ -287,14 +395,41 @@ internal object WallpaperRepository {
         }
     }
 
-    /**
-     * 微软必应 4K 无限翻页：
-     * - 第 1 页优先微软官方实时接口（最新 15 张）+ 历史归档补足 16 张；
-     * - 第 2 页起从 niumoo/bing-wallpaper 全量历史 4K 存档（上千张 3840×2160）按每页 16 张无限翻页。
-     */
-    private suspend fun fetchBingPaged(page: Int): List<WallpaperItem> = coroutineScope {
+    /** 国内直连 360 官方 4K 高清壁纸 CDN（毫秒级出图，支持 10 大细分分类与无限翻页） */
+    private fun fetchCn360(cid: String, page: Int): List<WallpaperItem> {
+        val start = ((page - 1) * 16).coerceAtLeast(0)
+        val url = "http://wallpaper.apc.360.cn/index.php?c=WallPaper&a=getAppsByCategory&cid=$cid&start=$start&count=16&from=360chrome"
+        val json = JSONObject(getText(url))
+        val arr = json.optJSONArray("data") ?: return emptyList()
+        val catLabel = subCategoriesFor(WallpaperSource.CN4K).firstOrNull { it.key == cid }?.label ?: "国内4K"
+        val out = ArrayList<WallpaperItem>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.optString("id").ifBlank { "${cid}_${start}_$i" }
+            val full = o.optString("url").trim()
+            if (full.isBlank()) continue
+            val thumb = o.optString("url_thumb").ifBlank { o.optString("url_mid").ifBlank { full } }
+            val res = o.optString("resolution").split("x", "X", "×")
+            val w = res.getOrNull(0)?.trim()?.toIntOrNull() ?: 1920
+            val h = res.getOrNull(1)?.trim()?.toIntOrNull() ?: 1080
+            val rawTag = o.optString("utag").trim()
+            val title = rawTag.ifBlank { "$catLabel #$id" }
+            out += WallpaperItem(
+                id = "cn360_$id",
+                title = title,
+                source = "国内4K · $catLabel",
+                thumbUrl = thumb,
+                fullUrl = full,
+                width = w,
+                height = h,
+            )
+        }
+        return out
+    }
+
+    private suspend fun fetchBingPaged(subCat: String, page: Int): List<WallpaperItem> = coroutineScope {
         val pageSize = 16
-        if (page == 1) {
+        if (subCat == "latest" && page == 1) {
             val d1 = async(Dispatchers.IO) { runCatching { fetchBingChunk(0, "zh-CN") }.getOrDefault(emptyList()) }
             val d2 = async(Dispatchers.IO) { runCatching { fetchBingChunk(8, "zh-CN") }.getOrDefault(emptyList()) }
             val official = (d1.await() + d2.await()).distinctBy { it.fullUrl }
@@ -387,19 +522,23 @@ internal object WallpaperRepository {
         return out
     }
 
-    /** Wallhaven 全球 4K / 二次元公开 API */
     private fun fetchWallhaven(
-        anime: Boolean,
+        subCat: String,
         orientation: OrientationFilter,
         page: Int,
     ): List<WallpaperItem> {
-        val cat = if (anime) "010" else "101"
+        val cat = when (subCat) {
+            "anime" -> "010"
+            "people" -> "001"
+            else -> "100"
+        }
+        val sort = if (subCat == "random") "random" else "toplist&topRange=1M"
         val ratios = when (orientation) {
             OrientationFilter.LANDSCAPE -> "&ratios=16x9,16x10,21x9"
             OrientationFilter.PORTRAIT -> "&ratios=9x16,9x18,10x16"
             OrientationFilter.ALL -> ""
         }
-        val url = "https://wallhaven.cc/api/v1/search?categories=$cat&purity=100&sorting=toplist&topRange=1M&atleast=1920x1080$ratios&page=$page"
+        val url = "https://wallhaven.cc/api/v1/search?categories=$cat&purity=100&sorting=$sort&atleast=1920x1080$ratios&page=$page"
         val json = JSONObject(getText(url, "https://wallhaven.cc/"))
         val arr = json.optJSONArray("data") ?: return emptyList()
         val out = ArrayList<WallpaperItem>(arr.length())
@@ -414,8 +553,8 @@ internal object WallpaperRepository {
             val h = o.optInt("dimension_y", 0)
             out += WallpaperItem(
                 id = "wh_$id",
-                title = "${if (anime) "二次元" else "精选"} #$id",
-                source = if (anime) "Wallhaven 二次元" else "Wallhaven 4K",
+                title = "Wallhaven #$id",
+                source = "Wallhaven 4K",
                 thumbUrl = thumb,
                 fullUrl = full,
                 width = w,
@@ -427,17 +566,13 @@ internal object WallpaperRepository {
         return out
     }
 
-    /**
-     * Pixiv 精选：
-     * 选横屏/竖屏时并发拉取 3 批 lolicon + waifu.im 对应方向，确保凑满 16 张铺满整屏（不再只出 3 张）。
-     */
-    private suspend fun fetchPixivFullPage(orientation: OrientationFilter): List<WallpaperItem> = coroutineScope {
+    private suspend fun fetchPixivFullPage(tag: String, orientation: OrientationFilter): List<WallpaperItem> = coroutineScope {
         val batchCount = if (orientation == OrientationFilter.ALL) 1 else 3
         val loliconJobs = (0 until batchCount).map {
-            async(Dispatchers.IO) { runCatching { fetchLoliconBatch(orientation) }.getOrDefault(emptyList()) }
+            async(Dispatchers.IO) { runCatching { fetchLoliconBatch(tag, orientation) }.getOrDefault(emptyList()) }
         }
         val waifuJob = async(Dispatchers.IO) {
-            if (orientation == OrientationFilter.ALL) emptyList()
+            if (orientation == OrientationFilter.ALL && tag.isNotBlank()) emptyList()
             else runCatching { fetchWaifuBatch(orientation) }.getOrDefault(emptyList())
         }
         val combined = (loliconJobs.awaitAll().flatten() + waifuJob.await())
@@ -447,8 +582,9 @@ internal object WallpaperRepository {
         runCatching { fetchWaifuBatch(orientation) }.getOrDefault(emptyList())
     }
 
-    private fun fetchLoliconBatch(orientation: OrientationFilter): List<WallpaperItem> {
-        val url = "https://api.lolicon.app/setu/v2?r18=0&num=20&size=original&size=regular"
+    private fun fetchLoliconBatch(tag: String, orientation: OrientationFilter): List<WallpaperItem> {
+        val tagParam = if (tag.isNotBlank()) "&tag=${URLEncoder.encode(tag, "UTF-8")}" else ""
+        val url = "https://api.lolicon.app/setu/v2?r18=0&num=20&size=original&size=regular$tagParam"
         val json = JSONObject(getText(url))
         val arr = json.optJSONArray("data") ?: return emptyList()
         val list = ArrayList<WallpaperItem>(arr.length())
@@ -465,7 +601,7 @@ internal object WallpaperRepository {
             list += WallpaperItem(
                 id = "pixiv_${o.optLong("pid", i.toLong())}_${o.optInt("p", 0)}",
                 title = o.optString("title", "Pixiv 作品"),
-                source = "Pixiv",
+                source = if (tag.isNotBlank()) "Pixiv · $tag" else "Pixiv",
                 thumbUrl = thumb,
                 fullUrl = full,
                 width = w,
@@ -503,44 +639,28 @@ internal object WallpaperRepository {
         return out
     }
 
-    /**
-     * 真实风景/自然/天空/海洋/城市 1080P 动态视频壁纸（在线抓取 Mixkit 对应分类页）：
-     * - 100% 真实视频 + 自身真实封面 + 真实标题，彻底杜绝图文不对应；
-     * - 翻页自动切换 nature / sky / sea / city / mountain 分类并支持多页浏览。
-     */
-    private fun fetchMixkitLiveVideos(page: Int): List<WallpaperItem> {
-        val categories = listOf(
-            "nature" to "自然风景",
-            "sky" to "云海天空",
-            "sea" to "海洋浪花",
-            "city" to "城市光影",
-            "mountain" to "雪山群峰",
-        )
-        val (slug, cnCat) = categories[(page - 1).coerceAtLeast(0) % categories.size]
-        val catPage = ((page - 1) / categories.size) + 1
-        val pageUrl = if (catPage <= 1) {
+    private fun fetchMixkitLiveVideos(slug: String, page: Int): List<WallpaperItem> {
+        val cnCat = subCategoriesFor(WallpaperSource.LIVE).firstOrNull { it.key == slug }?.label ?: "自然风景"
+        val pageUrl = if (page <= 1) {
             "https://mixkit.co/free-stock-video/$slug/"
         } else {
-            "https://mixkit.co/free-stock-video/$slug/?page=$catPage"
+            "https://mixkit.co/free-stock-video/$slug/?page=$page"
         }
         val scraped = runCatching {
             val html = getText(pageUrl, "https://mixkit.co/")
-            // 抓取真实视频 ID（来自 thumb-360 / thumb-720 URL）并尽量配对邻近标题
             val idMatches = Regex("""assets\.mixkit\.co/videos/(\d+)/\1-(?:thumb-\d+-\d+\.jpg|\d+\.mp4)""")
                 .findAll(html)
                 .map { it.groupValues[1] }
                 .distinct()
                 .take(16)
                 .toList()
-            // 从卡片标题/alt 中提取真实英文描述
             val titleById = HashMap<String, String>()
             val cardRegex = Regex("""href="/free-stock-video/([^"/]+)-(\d+)/"[^>]*>""")
             cardRegex.findAll(html).forEach { m ->
                 val rawSlug = m.groupValues[1]
                 val vidId = m.groupValues[2]
                 if (!titleById.containsKey(vidId)) {
-                    val pretty = rawSlug.replace('-', ' ').replaceFirstChar { it.uppercaseChar() }
-                    titleById[vidId] = pretty
+                    titleById[vidId] = rawSlug.replace('-', ' ').replaceFirstChar { it.uppercaseChar() }
                 }
             }
             idMatches.mapIndexed { idx, vidId ->
@@ -560,7 +680,6 @@ internal object WallpaperRepository {
         }.getOrDefault(emptyList())
         if (scraped.isNotEmpty()) return scraped
 
-        // 兜底：已实测核对真实风景画面与 200 OK 的 Mixkit 1080P 视频
         fun mk(id: String, title: String) = WallpaperItem(
             id = "live_mk_$id",
             title = title,
@@ -584,7 +703,6 @@ internal object WallpaperRepository {
         )
     }
 
-    /** 保存高清原图或动态视频到本机相册，并写入「我的下载」记录。 */
     suspend fun saveToLocal(
         context: Context,
         host: AioHostContext,
@@ -644,11 +762,6 @@ internal object WallpaperRepository {
         }
     }
 
-    /**
-     * 一键设为「应用」Tab 桌面壁纸：
-     * - 动态视频：流式下载并导入 ScreensaverVideos，切回 **主线程** 调用 `Wallpapers.videosChanged()` + `Wallpapers.select("video:" + id)` 确保应用页立即动态循环播放；
-     * - 静态原图：导入 `Wallpapers.addPhoto(InputStream)` 即时生效，并同步系统壁纸。
-     */
     suspend fun applyToDesktopWallpaper(
         context: Context,
         host: AioHostContext,
@@ -698,10 +811,6 @@ internal object WallpaperRepository {
         }
     }
 
-    /**
-     * 快速下载轻量预览视频到缓存目录（优先 -360.mp4 约 1~2MB，失败回退 -720.mp4），
-     * 避免 VideoView 裸连远程 URL 被拦截或在缓冲期挖出纯黑区域。
-     */
     suspend fun fetchPreviewVideoFile(context: Context, item: WallpaperItem): File? = withContext(Dispatchers.IO) {
         val rawUrl = item.videoUrl ?: return@withContext null
         val previewDir = File(context.cacheDir, "wp_vid_preview").apply { mkdirs() }
@@ -803,8 +912,6 @@ internal object WallpaperRepository {
             val videoId = imported.javaClass.getMethod("getId").invoke(imported) as? String
                 ?: error("无法获取视频壁纸 ID")
 
-            // 切回主线程更新 Compose 状态，自动开启「始终播放动态壁纸」（免等待静止倒计时），
-            // 确保切回「应用」Tab 立即 0 延迟动态循环播放
             withContext(Dispatchers.Main) {
                 runCatching {
                     val settingsCls = context.classLoader.loadClass("app.orchard.tv.settings.AerialSettings")

@@ -39,9 +39,9 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
 
     override val id: String = "official.wallpaper"
     override val tabLabel: String = "壁纸"
-    override val version: String = "1.2.2"
+    override val version: String = "1.3.0"
     override val author: String = "AioTV Official"
-    override val description: String = "微软必应4K无限历史、Wallhaven、Pixiv与真实风景动态视频壁纸，支持长按收藏★、已下载管理与一键设动态桌面"
+    override val description: String = "国内直连4K(10大分类)、必应4K历史、Wallhaven、Pixiv与动态视频壁纸，内置DoH防污染、长按收藏★与一键设动态桌面"
 
     private var scope: CoroutineScope? = null
     private var previewOverlay: FrameLayout? = null
@@ -55,6 +55,7 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
         WallpaperRepository.ensurePrefsLoaded(host)
 
         var currentSource = WallpaperRepository.lastSource
+        var currentSubCat = WallpaperRepository.currentSubCatFor(currentSource)
         var currentOrientation = WallpaperRepository.lastOrientation
         var currentPage = WallpaperRepository.currentPageFor(currentSource)
 
@@ -114,6 +115,26 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
         }
         topScroll.addView(topBar)
         headerBlock.addView(topScroll)
+
+        // 第二行：当前平台专属细分分类胶囊栏
+        val subScroll = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            clipChildren = false
+            clipToPadding = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        val subBar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            setPadding(dp(4), dp(2), dp(4), dp(4))
+        }
+        subScroll.addView(subBar)
+        headerBlock.addView(subScroll)
 
         // 状态提示条
         val statusRow = LinearLayout(context).apply {
@@ -239,12 +260,40 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
 
         val sourcePills = LinkedHashMap<WallpaperSource, TextView>()
         val orientPills = LinkedHashMap<OrientationFilter, TextView>()
+        val subCatPills = LinkedHashMap<String, TextView>()
         lateinit var pageLabelPill: TextView
         lateinit var loadCurrent: (Boolean) -> Unit
+
+        fun rebuildSubCategoryBar() {
+            subBar.removeAllViews()
+            subCatPills.clear()
+            val cats = WallpaperRepository.subCategoriesFor(currentSource)
+            if (cats.none { it.key == currentSubCat }) {
+                currentSubCat = cats.first().key
+                WallpaperRepository.setSubCatFor(currentSource, currentSubCat)
+            }
+            cats.forEach { sc ->
+                val pill = makePill(sc.label, isTopBar = false, selectedProvider = { currentSubCat == sc.key }) {
+                    if (currentSubCat != sc.key) {
+                        currentSubCat = sc.key
+                        WallpaperRepository.setSubCatFor(currentSource, sc.key)
+                        currentPage = 1
+                        WallpaperRepository.setPageFor(currentSource, 1)
+                        gridScroll.scrollTo(0, 0)
+                        loadCurrent(false)
+                    }
+                }
+                pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                pill.setPadding(dp(10), dp(4), dp(10), dp(4))
+                subCatPills[sc.key] = pill
+                subBar.addView(pill)
+            }
+        }
 
         fun refreshTopPillStyles() {
             sourcePills.forEach { (src, tv) -> tv.background = pillDrawable(src == currentSource, tv.isFocused) }
             orientPills.forEach { (ori, tv) -> tv.background = pillDrawable(ori == currentOrientation, tv.isFocused) }
+            subCatPills.forEach { (key, tv) -> tv.background = pillDrawable(key == currentSubCat, tv.isFocused) }
             pageLabelPill.text = if (currentSource == WallpaperSource.MINE) "我的" else "$currentPage"
         }
 
@@ -666,38 +715,45 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
 
         loadCurrent = { forceRefresh ->
             WallpaperRepository.lastSource = currentSource
+            WallpaperRepository.setSubCatFor(currentSource, currentSubCat)
             WallpaperRepository.lastOrientation = currentOrientation
             WallpaperRepository.setPageFor(currentSource, currentPage)
             refreshTopPillStyles()
 
+            val subLabel = WallpaperRepository.subCategoriesFor(currentSource)
+                .firstOrNull { it.key == currentSubCat }?.label.orEmpty()
+
             val cachedList = if (!forceRefresh) {
-                WallpaperRepository.getCached(currentSource, currentOrientation, currentPage)
+                WallpaperRepository.getCached(currentSource, currentSubCat, currentOrientation, currentPage)
             } else null
 
             if (cachedList != null) {
                 spinner.visibility = View.GONE
-                statusText.text = "${currentSource.label} · ${currentOrientation.label} · 第 $currentPage 页 · 共 ${cachedList.size} 张（长按卡片收藏 ★，已缓存）"
+                statusText.text = "${currentSource.label} · $subLabel · 第 $currentPage 页 · 共 ${cachedList.size} 张（长按收藏 ★，已缓存）"
                 renderGrid(cachedList)
             } else {
                 spinner.visibility = View.VISIBLE
-                statusText.text = "正在加载「${currentSource.label} · ${currentOrientation.label}」…"
+                statusText.text = "正在加载「${currentSource.label} · $subLabel」…"
                 uiScope.launch {
                     if (forceRefresh) {
-                        WallpaperRepository.invalidate(currentSource, currentOrientation, currentPage)
+                        WallpaperRepository.invalidate(currentSource, currentSubCat, currentOrientation, currentPage)
                     }
                     val res = runCatching {
-                        WallpaperRepository.fetch(host, currentSource, currentOrientation, currentPage, forceRefresh)
+                        WallpaperRepository.fetch(host, currentSource, currentSubCat, currentOrientation, currentPage, forceRefresh)
                     }
                     spinner.visibility = View.GONE
                     res.onSuccess { list ->
                         statusText.text = if (currentSource == WallpaperSource.MINE) {
-                            "我的壁纸（收藏 ★ + 已下载）· 共 ${list.size} 张 · 长按卡片可取消收藏"
+                            "我的壁纸（$subLabel）· 共 ${list.size} 张 · 长按卡片可取消收藏"
                         } else {
-                            "${currentSource.label} · ${currentOrientation.label} · 第 $currentPage 页 · 共 ${list.size} 张（长按卡片收藏 ★）"
+                            "${currentSource.label} · $subLabel · 第 $currentPage 页 · 共 ${list.size} 张（长按卡片收藏 ★）"
                         }
                         renderGrid(list)
                     }.onFailure { err ->
-                        statusText.text = "抓取失败：${err.message ?: "网络异常"}，可点击「手动刷新」或切换壁纸源"
+                        val hint = if (currentSource == WallpaperSource.WALLHAVEN || currentSource == WallpaperSource.PIXIV) {
+                            "（海外壁纸源需网络可达，可优先切换「国内4K」或「必应4K」直连秒开）"
+                        } else ""
+                        statusText.text = "抓取失败：${err.message ?: "网络异常"}$hint"
                         renderGrid(emptyList())
                     }
                 }
@@ -708,7 +764,9 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
             val p = makePill(src.label, selectedProvider = { currentSource == src }) {
                 if (currentSource != src) {
                     currentSource = src
+                    currentSubCat = WallpaperRepository.currentSubCatFor(src)
                     currentPage = WallpaperRepository.currentPageFor(src)
+                    rebuildSubCategoryBar()
                     gridScroll.scrollTo(0, 0)
                     loadCurrent(false)
                 }
@@ -785,6 +843,7 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
             },
         )
 
+        rebuildSubCategoryBar()
         loadCurrent(false)
         return root
     }
