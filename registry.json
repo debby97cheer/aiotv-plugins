@@ -176,13 +176,13 @@
                         "name":  "AURORA KTV",
                         "tabLabel":  "KTV",
                         "category":  "影音",
-                        "version":  "1.0.2",
+                        "version":  "1.0.3",
                         "author":  "AioTV Official",
-                        "description":  "全内嵌家庭KTV点歌台：移除j、C++低延迟混响、USB/手机当麦、扫码点歌与录音试听导出（需主壳 v1.3.10+）",
-                        "apkFile":  "aiotv-plugin-ktv-v1.0.2.apk",
-                        "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-ktv-v1.0.2.apk",
-                        "sizeBytes":  28949457,
-                        "sha256":  "9b009f427a2b342c829466f96c8915d8aefc272ba1d877fb1e2fe0edcfde7093",
+                        "description":  "全内嵌家庭KTV点歌台：对齐 Room 2.7.2、C++低延迟混响、USB/手机当麦、扫码点歌与录音试听导出（需主壳 v1.3.11+）",
+                        "apkFile":  "aiotv-plugin-ktv-v1.0.3.apk",
+                        "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-ktv-v1.0.3.apk",
+                        "sizeBytes":  29051197,
+                        "sha256":  "80a9096dcdf830e8aa44028de5d3b04748bfa3e11e283b02a12867acb0a396fd",
                         "minApiVersion":  1
                     }
                 ]
