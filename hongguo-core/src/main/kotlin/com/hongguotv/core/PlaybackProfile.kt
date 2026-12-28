@@ -297,8 +297,8 @@ class PlaybackProfile(
         /** 内置默认：当前实测形态。档案改坏了也退回到这里，行为与上一版完全一致。 */
         fun builtin(): PlaybackProfile = PlaybackProfile(
             revision = 3,
-            updatedAt = "2026-12-24",
-            note = "内置默认：2026-12-24 实网形态（7.4.7.32 V5 三头 + field21=369 + 完整设备信封）",
+            updatedAt = "2026-12-25",
+            note = "内置默认：2026-12-25 对齐 7.4.7.32 形态（v5 三头 + 36 字段设备信封 + F21=369）",
             ua = UaProfile(
                 app = "com.phoenix.read/72232 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)",
                 video = "com.phoenix.read/71332 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)",

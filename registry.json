@@ -1,7 +1,7 @@
 {
     "schemaVersion":  1,
     "repository":  "https://github.com/debby97cheer/aiotv-plugins",
-    "updatedAt":  "2026-12-28T16:41:38+08:00",
+    "updatedAt":  "2026-12-28T16:53:01+08:00",
     "plugins":  [
                     {
                         "id":  "official.store",
@@ -102,20 +102,6 @@
                         "minApiVersion":  1
                     },
                     {
-                        "id":  "official.hongguo",
-                        "name":  "红果短剧",
-                        "tabLabel":  "红果",
-                        "category":  "短剧",
-                        "version":  "1.0.0",
-                        "author":  "AioTV Official",
-                        "description":  "红果短剧榜单、多维筛选与全集连播",
-                        "apkFile":  "aiotv-plugin-hongguo-v1.0.0.apk",
-                        "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-hongguo-v1.0.0.apk",
-                        "sizeBytes":  3535893,
-                        "sha256":  "6955894476269f10cf20f7f36bbdd65251cec93ec99fce2461de7449ffbedba6",
-                        "minApiVersion":  1
-                    },
-                    {
                         "id":  "official.drama",
                         "name":  "短剧",
                         "tabLabel":  "短剧",
@@ -155,6 +141,20 @@
                         "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-wallpaper-v1.2.2.apk",
                         "sizeBytes":  695801,
                         "sha256":  "15479f67eedb3a78d3a8467632f4fa98a4f957eb29b753ce4081c21e3e76cc16",
+                        "minApiVersion":  1
+                    },
+                    {
+                        "id":  "official.hongguo",
+                        "name":  "红果短剧",
+                        "tabLabel":  "红果",
+                        "category":  "短剧",
+                        "version":  "1.0.1",
+                        "author":  "AioTV Official",
+                        "description":  "红果短剧榜单、多维筛选与全集连播（已同步上游 7.4.7.32 签名信封修复）",
+                        "apkFile":  "aiotv-plugin-hongguo-v1.0.1.apk",
+                        "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-hongguo-v1.0.1.apk",
+                        "sizeBytes":  3536034,
+                        "sha256":  "615bd46f4c7d33ce3e2cc09ee57bceaecb71496907f895a9b4947f5a123c9301",
                         "minApiVersion":  1
                     }
                 ]

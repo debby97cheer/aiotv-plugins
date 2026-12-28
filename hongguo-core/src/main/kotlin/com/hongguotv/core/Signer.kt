@@ -12,6 +12,9 @@ import javax.crypto.spec.SecretKeySpec
 
 class Signer(private val clock: () -> Long = System::currentTimeMillis, private val device: Map<String, String> = VendorConstants.device, private val random: () -> Double = Math::random) {
     data class Request(val url: String, val headers: Map<String, String>, val body: ByteArray?)
+    /** 7.4.7.32 客户端 Medusa 信封 f5/f16 的设备令牌：'A' + 24 字符 base64url 进程 nonce，进程级稳定。 */
+    private val deviceToken: String =
+        "A" + (VendorConstants.processNonce + "AAAAAAAAAAAAAAAAAAAAAAAA").take(24)
     private fun rand() = (random() * 4294967296.0).toLong().toInt()
     private fun unsigned(v: Int) = v.toLong() and 0xffffffffL
     private fun varint(value: Long): ByteArray {
@@ -173,11 +176,11 @@ class Signer(private val clock: () -> Long = System::currentTimeMillis, private 
     private fun medusaV5(url: String, bodyMd5: ByteArray?, ts: Int, who: Map<String,String>, p: V5Profile): String {
         val query = sm3(url.substringAfter('?').toByteArray(Charsets.UTF_8))
         val f13 = hashF13V5(query, bodyMd5 ?: ByteArray(16), ts)
+        // 7.4.7.32 客户端在 protobuf 与外层负载中都使用全零 envelope flag；
+        // 旧 flags 对新注册匿名设备可能返回 HTTP 200/0B。
         val flags = ByteArray(8)
         val version = who.getValue("version_name")
-        val rawNonce = VendorConstants.processNonce
-        val deviceToken = rawNonce.takeIf { it.length == 25 && it.startsWith("A") }
-            ?: ("A" + (rawNonce + "AAAAAAAAAAAAAAAAAAAAAAAA").take(24))
+        // 补齐设备信封截至字段 38 的 36 个已观测字段（对齐上游 0.1.47 / 7.4.7.32 形态）。
         val brand = who["device_brand"]?.takeIf { it.isNotEmpty() } ?: p.deviceMake
         val type = who.getValue("device_type")
         val envLaunch = (random() * 21).toInt() + 100
