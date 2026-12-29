@@ -176,13 +176,13 @@
                         "name":  "AURORA KTV",
                         "tabLabel":  "KTV",
                         "category":  "影音",
-                        "version":  "1.0.4",
+                        "version":  "1.0.5",
                         "author":  "AioTV Official",
-                        "description":  "全内嵌家庭KTV点歌台：去启动封面、导航栏沉浸融合、迁移Media3 1.4.1与纯HttpURLConnection修复MV黑屏闪退（需主壳 v1.3.11+）",
-                        "apkFile":  "aiotv-plugin-ktv-v1.0.4.apk",
-                        "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-ktv-v1.0.4.apk",
-                        "sizeBytes":  28786623,
-                        "sha256":  "d30e271c5ffa9cfc5114635bcfbc4f4e4392d110b32ec67534a093e3db27145a",
+                        "description":  "全内嵌家庭KTV点歌台：真·全屏沉浸导航、全屏MV自动隐藏顶栏、遥控器/触屏秒呼出控制栏与返回键逐级退出（需主壳 v1.3.12+）",
+                        "apkFile":  "aiotv-plugin-ktv-v1.0.5.apk",
+                        "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-ktv-v1.0.5.apk",
+                        "sizeBytes":  28786617,
+                        "sha256":  "fd1d24e0559adf1d833465597eb4d24a27371847f53ceea96ef337c2cd3efaa9",
                         "minApiVersion":  1
                     }
                 ]
