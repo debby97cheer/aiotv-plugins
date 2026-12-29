@@ -42,7 +42,7 @@ class BoxManagerPlugin : AioFeaturePlugin {
 
     override val id: String = "com.aiotv.boxmanager"
     override val tabLabel: String = "管家"
-    override val version: String = "1.2.0"
+    override val version: String = "1.2.1"
     override val author: String = "Community"
     override val description: String =
         "透明沉浸大屏管家：局域网快传、11类全能导源、3列硬件仪表盘与清理、多列应用管理及双栏 Root 文件管理器"

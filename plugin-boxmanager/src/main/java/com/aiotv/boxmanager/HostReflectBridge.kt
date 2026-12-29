@@ -26,8 +26,8 @@ object HostReflectBridge {
     fun registerLoopbackFile(file: File): String? {
         val base = loopbackBaseUrl.trimEnd('/')
         if (base.isBlank()) return null
-        val token = UUID.randomUUID().toString().replace("-", "").take(12) + "_" +
-            file.name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        // 使用稳定文件名 token，避免重复导入同一本地文件时生成不同 URL 导致重复订阅
+        val token = file.name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         localServedFiles[token] = file
         return "$base/local-source/$token"
     }
@@ -72,10 +72,27 @@ object HostReflectBridge {
         }
     }
 
-    // 1. TVBox / 影视订阅源
+    // 1. TVBox / 影视订阅源（支持重复导入时先移旧再覆盖刷新，避免重复条目）
     suspend fun addTvBoxSubscription(context: Context, url: String): Result<String> = runCatching {
         val (clz, inst) = hostInstance("com.aiotvlauncher.data.tvbox.TvBoxStore")
             ?: error("宿主未暴露 TvBoxStore")
+        val targetFileName = url.substringAfterLast('/').substringBefore('?')
+        var replaced = false
+        runCatching {
+            val subs = clz.getMethod("getSubs").invoke(inst) as? List<*> ?: emptyList<Any>()
+            val removeM = findMethod(clz, "removeSubscription", 2, isSuspend = false)
+            for (sub in subs) {
+                if (sub == null) continue
+                val subUrl = runCatching { sub.javaClass.getMethod("getUrl").invoke(sub)?.toString() }.getOrNull().orEmpty()
+                val sameUrl = subUrl == url
+                val sameLocalFile = url.contains("/local-source/") && subUrl.contains("/local-source/") &&
+                    subUrl.substringAfterLast('/') == targetFileName
+                if ((sameUrl || sameLocalFile) && removeM != null) {
+                    removeM.invoke(inst, context, subUrl)
+                    replaced = true
+                }
+            }
+        }
         val method = findMethod(clz, "addSubscription", 2, isSuspend = true)
             ?: error("未找到 TvBoxStore.addSubscription")
         val ok = invokeSuspend(inst, method, context, url) as? Boolean ?: false
@@ -83,7 +100,7 @@ object HostReflectBridge {
             val err = runCatching { clz.getMethod("getError").invoke(inst)?.toString() }.getOrNull()
             error(err?.takeIf { it.isNotBlank() } ?: "TvBoxStore.addSubscription 返回 false")
         }
-        "已加入影视订阅（TvBoxStore）"
+        if (replaced) "已覆盖更新影视订阅（TvBoxStore，无重复）" else "已加入影视订阅（TvBoxStore）"
     }
 
     // 2. 直播源（ProviderHub.upsertCustomLive + LiveRepository 刷新）
@@ -147,19 +164,46 @@ object HostReflectBridge {
         "WeBox 已扫描 ${scripts.size} 个脚本（激活 $enabledCount 个）"
     }
 
-    // 4. CloudStream / Aniyomi / Mihon / Kazumi 扩展仓库与单包
+    // 通用多仓前向兼容调用：优先 addCustomRepo(context, url)，旧版空壳自动回退 fallbackMethod
+    private suspend fun invokeRepoAdd(
+        clz: Class<*>,
+        inst: Any,
+        context: Context,
+        url: String,
+        fallbackMethod: String,
+    ): Boolean {
+        val multiSync = findMethod(clz, "addCustomRepo", 2, isSuspend = false)
+        if (multiSync != null) {
+            multiSync.invoke(inst, context, url)
+            return true
+        }
+        val multiSuspend = findMethod(clz, "addCustomRepo", 2, isSuspend = true)
+        if (multiSuspend != null) {
+            invokeSuspend(inst, multiSuspend, context, url)
+            return true
+        }
+        val fbSync = findMethod(clz, fallbackMethod, 2, isSuspend = false)
+        if (fbSync != null) {
+            fbSync.invoke(inst, context, url)
+            return false
+        }
+        val fbSuspend = findMethod(clz, fallbackMethod, 2, isSuspend = true)
+            ?: error("未找到 ${clz.simpleName}.addCustomRepo 或 $fallbackMethod")
+        invokeSuspend(inst, fbSuspend, context, url)
+        return false
+    }
+
+    // 4. CloudStream / Aniyomi / Mihon / Kazumi 扩展仓库与单包（优先多仓 addCustomRepo）
     suspend fun saveExtensionRepo(context: Context, url: String): Result<String> = runCatching {
         val (clz, inst) = hostInstance("com.aiotvlauncher.data.ext.ExtensionStore")
             ?: error("宿主未暴露 ExtensionStore")
         runCatching { clz.getMethod("init", Context::class.java).invoke(inst, context) }
-        val saveM = findMethod(clz, "saveRepo", 2, isSuspend = false)
-            ?: error("未找到 ExtensionStore.saveRepo")
-        saveM.invoke(inst, context, url)
+        val usedMulti = invokeRepoAdd(clz, inst, context, url, "saveRepo")
         runCatching {
             val refreshM = findMethod(clz, "refresh", 1, isSuspend = true)
             if (refreshM != null) invokeSuspend(inst, refreshM, context)
         }
-        "已写入扩展仓库：$url"
+        if (usedMulti) "已追加至扩展多仓列表：$url" else "已写入扩展仓库：$url"
     }
 
     suspend fun installExtensionApk(context: Context, url: String): Result<String> = runCatching {
@@ -199,11 +243,20 @@ object HostReflectBridge {
         "已安装 Zangetsu 规则：$name"
     }
 
-    // 6. 短剧源（苹果CMS / 自定义 JSON / Quange JS / Cookie 凭证）
+    // 6. 短剧源（苹果CMS / 自定义 JSON / Quange JS / Cookie 凭证，自动去重）
     fun addDramaMacCms(context: Context, name: String, apiUrl: String): Result<String> = runCatching {
         val (clz, inst) = hostInstance("com.aiotvlauncher.data.drama.DramaHub")
             ?: error("宿主未暴露 DramaHub")
         runCatching { clz.getMethod("init", Context::class.java).invoke(inst, context) }
+        // 去重检查：避免重复导入同一苹果CMS短剧站
+        val alreadyExists = runCatching {
+            val list = clz.getMethod("getSources").invoke(inst) as? List<*> ?: emptyList<Any>()
+            list.any { entry ->
+                entry != null && (entry.toString().contains(apiUrl, ignoreCase = true) ||
+                    runCatching { entry.javaClass.getMethod("getName").invoke(entry)?.toString().equals(name, true) }.getOrDefault(false))
+            }
+        }.getOrDefault(false)
+        if (alreadyExists) return@runCatching "已存在短剧采集站：$name（已跳过重复）"
         val cfgClz = Class.forName("com.aiotvlauncher.data.drama.DramaConfig")
         val kindClz = Class.forName("com.aiotvlauncher.data.drama.DramaSourceKind")
         val maccmsEnum = kindClz.enumConstants?.firstOrNull { it.toString() == "MACCMS" }
@@ -262,11 +315,33 @@ object HostReflectBridge {
         "已导入短剧凭证"
     }
 
-    // 7. 音乐源（洛雪 JS / 线上 API / 本地音频）
+    // 7. 音乐源（洛雪 JS / 线上 API / 本地音频，支持同名原地覆盖去重）
     fun addMusicSource(context: Context, name: String, url: String, localJsContent: String? = null): Result<String> = runCatching {
         val (clz, inst) = hostInstance("com.aiotvlauncher.data.music.MusicSourceStore")
             ?: error("宿主未暴露 MusicSourceStore")
         runCatching { clz.getMethod("init", Context::class.java).invoke(inst, context) }
+
+        // 先检查 defs 中是否已存在同名或同 URL 的音乐源，存在则原地覆盖脚本而不新增重复条目
+        val existingKey = runCatching {
+            val defs = clz.getMethod("getDefs").invoke(inst) as? List<*> ?: emptyList<Any>()
+            defs.firstNotNullOfOrNull { def ->
+                if (def == null) return@firstNotNullOfOrNull null
+                val dName = runCatching { def.javaClass.getMethod("getName").invoke(def)?.toString() }.getOrNull().orEmpty()
+                val dUrl = runCatching { def.javaClass.getMethod("getUrl").invoke(def)?.toString() }.getOrNull().orEmpty()
+                if (dName.equals(name.trim(), ignoreCase = true) || dUrl.equals(url.trim(), ignoreCase = true)) {
+                    runCatching { def.javaClass.getMethod("getKey").invoke(def)?.toString() }.getOrNull()
+                } else null
+            }
+        }.getOrNull()
+
+        if (!existingKey.isNullOrBlank()) {
+            if (!localJsContent.isNullOrBlank()) {
+                val lxDir = File(context.filesDir, "lx_scripts").apply { mkdirs() }
+                File(lxDir, "$existingKey.js").writeText(localJsContent, Charsets.UTF_8)
+            }
+            return@runCatching "已覆盖更新音乐源：$name（$existingKey，无重复）"
+        }
+
         val addM = findMethod(clz, "add", 3, isSuspend = false)
             ?: error("未找到 MusicSourceStore.add")
         val key = addM.invoke(inst, name, url, "netease") as? String
@@ -306,11 +381,11 @@ object HostReflectBridge {
         "已导入 Legado 书源（${res ?: "完成"}）"
     }
 
-    fun saveLnReaderRepo(context: Context, url: String): Result<String> = runCatching {
+    suspend fun saveLnReaderRepo(context: Context, url: String): Result<String> = runCatching {
         val (clz, inst) = hostInstance("com.aiotvlauncher.data.reader.ln.LnRepo")
             ?: error("宿主未暴露 LnRepo")
-        clz.getMethod("saveRepo", Context::class.java, String::class.java).invoke(inst, context, url)
-        "已保存 LNReader 仓库：$url"
+        val usedMulti = invokeRepoAdd(clz, inst, context, url, "saveRepo")
+        if (usedMulti) "已追加至 LNReader 多仓列表：$url" else "已保存 LNReader 仓库：$url"
     }
 
     fun importLocalBook(context: Context, displayName: String, file: File): Result<String> = runCatching {
@@ -365,10 +440,10 @@ object HostReflectBridge {
         "已安装功能插件 ${apkFile.name}（当前外部插件 ${list?.size ?: 1} 个）"
     }
 
-    fun setFeaturePluginRegistry(context: Context, url: String): Result<String> = runCatching {
+    suspend fun setFeaturePluginRegistry(context: Context, url: String): Result<String> = runCatching {
         val (clz, inst) = hostInstance("com.aiotvlauncher.data.plugin.FeaturePluginManager")
             ?: error("宿主未暴露 FeaturePluginManager")
-        clz.getMethod("setRegistryUrl", Context::class.java, String::class.java).invoke(inst, context, url)
-        "已切换插件仓库：$url"
+        val usedMulti = invokeRepoAdd(clz, inst, context, url, "setRegistryUrl")
+        if (usedMulti) "已追加至插件多仓列表：$url" else "已切换插件仓库：$url"
     }
 }
