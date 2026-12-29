@@ -53,6 +53,8 @@ class DualPaneFileManager(
 
     private var leftPath: String = Environment.getExternalStorageDirectory().absolutePath
     private var rightPath: String = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath
+    private val leftForwardStack = ArrayDeque<String>()
+    private val rightForwardStack = ArrayDeque<String>()
     private var compactShowRight: Boolean = false
 
     private var leftItems: List<ManagedFileItem> = emptyList()
@@ -219,6 +221,10 @@ class DualPaneFileManager(
         }
 
         ctrlRow.addView(smallBtn("↑上级") { goUp(isLeft) })
+        ctrlRow.addView(smallBtn("↓下级") { goForward(isLeft) }.apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { marginStart = UiKit.dp(ctx, 6) }
+        })
         ctrlRow.addView(smallBtn("书签") { showBookmarkDialog(isLeft) }.apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
                 .apply { marginStart = UiKit.dp(ctx, 6) }
@@ -295,8 +301,7 @@ class DualPaneFileManager(
             ).apply { bottomMargin = UiKit.dp(ctx, 5) }
             setOnClickListener {
                 if (item.isDir) {
-                    if (isLeft) leftPath = item.path else rightPath = item.path
-                    refreshPane(isLeft)
+                    enterDir(isLeft, item.path)
                 } else {
                     showFileActionMenu(item, isLeft)
                 }
@@ -365,6 +370,17 @@ class DualPaneFileManager(
         }
     }
 
+    private fun enterDir(isLeft: Boolean, targetPath: String) {
+        if (isLeft) {
+            leftForwardStack.clear()
+            leftPath = targetPath
+        } else {
+            rightForwardStack.clear()
+            rightPath = targetPath
+        }
+        refreshPane(isLeft)
+    }
+
     private fun goUp(isLeft: Boolean) {
         val cur = if (isLeft) leftPath else rightPath
         val parent = File(cur).parentFile?.absolutePath ?: "/"
@@ -372,7 +388,24 @@ class DualPaneFileManager(
             host.showToast("已在最顶层目录")
             return
         }
-        if (isLeft) leftPath = parent else rightPath = parent
+        if (isLeft) {
+            leftForwardStack.addLast(cur)
+            leftPath = parent
+        } else {
+            rightForwardStack.addLast(cur)
+            rightPath = parent
+        }
+        refreshPane(isLeft)
+    }
+
+    private fun goForward(isLeft: Boolean) {
+        val stack = if (isLeft) leftForwardStack else rightForwardStack
+        if (stack.isEmpty()) {
+            host.showToast("暂无可返回的下级目录")
+            return
+        }
+        val next = stack.removeLast()
+        if (isLeft) leftPath = next else rightPath = next
         refreshPane(isLeft)
     }
 
@@ -397,8 +430,7 @@ class DualPaneFileManager(
             marks.forEach { (label, path) ->
                 box.addView(UiKit.makeButton(ctx, "$label  ->  $path") {
                     closeOverlay()
-                    if (isLeft) leftPath = path else rightPath = path
-                    refreshPane(isLeft)
+                    enterDir(isLeft, path)
                 }.apply {
                     gravity = Gravity.START or Gravity.CENTER_VERTICAL
                     layoutParams = LinearLayout.LayoutParams(
@@ -473,8 +505,7 @@ class DualPaneFileManager(
             when {
                 item.isDir -> addAction("打开进入目录", primary = true) {
                     closeOverlay()
-                    if (isLeft) leftPath = item.path else rightPath = item.path
-                    refreshPane(isLeft)
+                    enterDir(isLeft, item.path)
                 }
                 item.isVideo || item.isAudio -> addAction("立即播放（宿主 Media3 硬解）", primary = true) {
                     closeOverlay()
