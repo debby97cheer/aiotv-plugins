@@ -42,7 +42,7 @@ class BoxManagerPlugin : AioFeaturePlugin {
 
     override val id: String = "com.aiotv.boxmanager"
     override val tabLabel: String = "管家"
-    override val version: String = "1.1.0"
+    override val version: String = "1.1.1"
     override val author: String = "Community"
     override val description: String =
         "透明沉浸大屏管家：局域网快传、11类全能导源（ZIP递归）、3列硬件仪表盘、一键清内存/缓存/垃圾与多列应用管理"
@@ -75,6 +75,8 @@ class BoxManagerPlugin : AioFeaturePlugin {
     private var statusWidgets: StatusWidgets? = null
     private var importLogView: TextView? = null
     private var cleanHintView: TextView? = null
+    private var topBarHiddenState: Boolean = false
+    private var suppressHideUntilMs: Long = 0L
 
     private data class StatusWidgets(
         val tvDeviceMain: TextView,
@@ -131,7 +133,7 @@ class BoxManagerPlugin : AioFeaturePlugin {
 
         val mainCol = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            val padH = UiKit.dp(context, if (host.isCompactUi) 12 else 28)
+            val padH = UiKit.dp(context, if (host.isCompactUi) 12 else 40)
             val padV = UiKit.dp(context, if (host.isCompactUi) 8 else 14)
             setPadding(padH, padV, padH, padV)
             layoutParams = FrameLayout.LayoutParams(
@@ -156,12 +158,13 @@ class BoxManagerPlugin : AioFeaturePlugin {
                 text = sec.title,
                 primary = sec == currentSection,
                 onUpToTopNav = {
-                    setHostTopBarHidden(false)
+                    restoreTopBarSafely(null)
                     host.returnToTopNav()
                 },
-                onFocusGained = { setHostTopBarHidden(false) },
+                onFocusGained = { restoreTopBarSafely(tabButtons[sec]) },
                 onClick = { switchSection(sec) },
             ).apply {
+                id = View.generateViewId()
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -173,13 +176,13 @@ class BoxManagerPlugin : AioFeaturePlugin {
 
         if (!host.isCompactUi) {
             val serverBadge = TextView(context).apply {
-                text = "快传：${currentServerUrl()}"
+                text = currentServerUrl()
                 setTextColor(UiKit.ACCENT)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 gravity = Gravity.END or Gravity.CENTER_VERTICAL
-                setPadding(UiKit.dp(context, 12), 0, UiKit.dp(context, 4), 0)
+                setPadding(UiKit.dp(context, 12), 0, 0, 0)
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             navRow.addView(serverBadge)
@@ -293,7 +296,7 @@ class BoxManagerPlugin : AioFeaturePlugin {
 
         val qrCard = UiKit.makeCard(ctx, 16, focusable = true).apply {
             gravity = Gravity.CENTER_HORIZONTAL
-            setOnFocusChangeListener { _, hasFocus -> if (hasFocus) setHostTopBarHidden(true) }
+            nextFocusUpId = activeNavButtonId()
             layoutParams = if (compact) {
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
                     .apply { bottomMargin = UiKit.dp(ctx, 12) }
@@ -348,12 +351,13 @@ class BoxManagerPlugin : AioFeaturePlugin {
         )
 
         val btnRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-        btnRow.addView(UiKit.makeButton(ctx, "剪贴板一键导源", primary = true, onFocusGained = { setHostTopBarHidden(true) }) {
+        btnRow.addView(UiKit.makeButton(ctx, "剪贴板一键导源", primary = true) {
             importFromClipboard(ctx)
-        })
-        btnRow.addView(UiKit.makeButton(ctx, "扫描 Download 目录", onFocusGained = { setHostTopBarHidden(true) }) {
+        }.apply { nextFocusUpId = activeNavButtonId() })
+        btnRow.addView(UiKit.makeButton(ctx, "扫描 Download 目录") {
             showLocalScanPicker(ctx)
         }.apply {
+            nextFocusUpId = activeNavButtonId()
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -362,9 +366,7 @@ class BoxManagerPlugin : AioFeaturePlugin {
         actionCard.addView(btnRow)
         rightCol.addView(actionCard)
 
-        val logCard = UiKit.makeCard(ctx, 14, focusable = true).apply {
-            setOnFocusChangeListener { _, hasFocus -> if (hasFocus) setHostTopBarHidden(true) }
-        }
+        val logCard = UiKit.makeCard(ctx, 14, focusable = true)
         logCard.addView(UiKit.makeTitle(ctx, "导源识别与分发报告", 15f))
         val tvLog = TextView(ctx).apply {
             text = lastImportLog
@@ -455,7 +457,7 @@ class BoxManagerPlugin : AioFeaturePlugin {
     private fun buildStatusView(ctx: Context): View {
         val compact = hostRef?.isCompactUi == true
         val cols = if (compact) 2 else 3
-        val scroll = ScrollView(ctx)
+        val scroll = ScrollView(ctx).apply { attachImmersiveScroll(this, ctx) }
         val rootCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
 
         // 顶部一键优化操作栏
@@ -470,8 +472,9 @@ class BoxManagerPlugin : AioFeaturePlugin {
             gravity = Gravity.CENTER_VERTICAL
         }
 
+        val navUpId = activeNavButtonId()
         fun toolBtn(label: String, primary: Boolean = false, action: suspend () -> CleanResult): TextView =
-            UiKit.makeButton(ctx, label, primary = primary, onFocusGained = { setHostTopBarHidden(true) }) {
+            UiKit.makeButton(ctx, label, primary = primary) {
                 cleanHintView?.text = "正在执行「$label」..."
                 scope?.launch {
                     val res = withContext(Dispatchers.IO) { action() }
@@ -480,6 +483,7 @@ class BoxManagerPlugin : AioFeaturePlugin {
                     hostRef?.showToast("${res.title}（释放 ${DeviceMonitor.formatBytes(res.freedBytes)}）")
                 }
             }.apply {
+                nextFocusUpId = navUpId
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
 
@@ -533,7 +537,6 @@ class BoxManagerPlugin : AioFeaturePlugin {
         // 6 张可聚焦硬件状态卡片
         fun gridCard(title: String, onClick: (() -> Unit)? = null): Triple<LinearLayout, TextView, TextView> {
             val card = UiKit.makeCard(ctx, 13, focusable = true).apply {
-                setOnFocusChangeListener { _, hasFocus -> if (hasFocus) setHostTopBarHidden(true) }
                 if (onClick != null) setOnClickListener { onClick() }
             }
             card.addView(UiKit.makeSubtitle(ctx, title, 11.5f))
@@ -646,30 +649,31 @@ class BoxManagerPlugin : AioFeaturePlugin {
         val countTv = UiKit.makeSubtitle(ctx, "正在扫描已安装应用...", 12.5f).apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
+        val navUpId = activeNavButtonId()
         val toggleBtn = UiKit.makeButton(
             ctx,
             if (showSystemApps) "全部应用" else "仅用户应用",
-            onFocusGained = { setHostTopBarHidden(true) },
         ) {
             showSystemApps = !showSystemApps
             renderSection(Section.APPS)
-        }
+        }.apply { nextFocusUpId = navUpId }
         val sortBtn = UiKit.makeButton(
             ctx,
             if (sortAppsBySize) "按大小降序" else "按名称排序",
-            onFocusGained = { setHostTopBarHidden(true) },
         ) {
             sortAppsBySize = !sortAppsBySize
             renderSection(Section.APPS)
         }.apply {
+            nextFocusUpId = navUpId
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { marginStart = UiKit.dp(ctx, 8) }
         }
-        val refreshBtn = UiKit.makeButton(ctx, "刷新", onFocusGained = { setHostTopBarHidden(true) }) {
+        val refreshBtn = UiKit.makeButton(ctx, "刷新") {
             renderSection(Section.APPS)
         }.apply {
+            nextFocusUpId = navUpId
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -682,6 +686,7 @@ class BoxManagerPlugin : AioFeaturePlugin {
         root.addView(topBar)
 
         val scroll = ScrollView(ctx).apply {
+            attachImmersiveScroll(this, ctx)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
         }
         val gridCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
@@ -710,7 +715,6 @@ class BoxManagerPlugin : AioFeaturePlugin {
             setPadding(p, p, p, p)
             isFocusable = true
             isFocusableInTouchMode = true
-            setOnFocusChangeListener { _, hasFocus -> if (hasFocus) setHostTopBarHidden(true) }
             setOnClickListener { showAppActionDialog(ctx, app) }
         }
         val iv = ImageView(ctx).apply {
@@ -791,7 +795,7 @@ class BoxManagerPlugin : AioFeaturePlugin {
 
         val qrCard = UiKit.makeCard(ctx, 16, focusable = true).apply {
             gravity = Gravity.CENTER_HORIZONTAL
-            setOnFocusChangeListener { _, hasFocus -> if (hasFocus) setHostTopBarHidden(true) }
+            nextFocusUpId = activeNavButtonId()
             layoutParams = if (compact) {
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
                     .apply { bottomMargin = UiKit.dp(ctx, 12) }
@@ -839,12 +843,13 @@ class BoxManagerPlugin : AioFeaturePlugin {
         headerRow.addView(UiKit.makeTitle(ctx, "快传文件目录（${dir.name}）", 15f).apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
-        headerRow.addView(UiKit.makeButton(ctx, "刷新", onFocusGained = { setHostTopBarHidden(true) }) {
+        headerRow.addView(UiKit.makeButton(ctx, "刷新") {
             renderSection(Section.TRANSFER)
-        })
+        }.apply { nextFocusUpId = activeNavButtonId() })
         rightCard.addView(headerRow)
 
         val scroll = ScrollView(ctx).apply {
+            attachImmersiveScroll(this, ctx)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
         }
         val fileCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
@@ -856,7 +861,6 @@ class BoxManagerPlugin : AioFeaturePlugin {
                 UiKit.makeButton(
                     ctx,
                     "${f.name}  ·  ${DeviceMonitor.formatBytes(f.length())}",
-                    onFocusGained = { setHostTopBarHidden(true) },
                 ) {
                     showTransferFileActions(ctx, f)
                 }.apply {
@@ -987,17 +991,40 @@ class BoxManagerPlugin : AioFeaturePlugin {
         }
     }
 
-    companion object {
-        private fun setHostTopBarHidden(hidden: Boolean) {
-            runCatching {
-                val cls = Class.forName("com.aiotvlauncher.ui.shell.ShellChrome")
-                val inst = cls.getField("INSTANCE").get(null)
-                val applyMethod = cls.getMethod("apply", Map::class.java)
-                if (hidden) {
-                    applyMethod.invoke(inst, mapOf("box_manager" to false))
-                } else {
-                    applyMethod.invoke(inst, emptyMap<String, Boolean>())
-                }
+    private fun activeNavButtonId(): Int = tabButtons[currentSection]?.id ?: View.NO_ID
+
+    private fun attachImmersiveScroll(scroll: ScrollView, ctx: Context) {
+        val hideThreshold = UiKit.dp(ctx, 28)
+        val showThreshold = UiKit.dp(ctx, 8)
+        scroll.viewTreeObserver.addOnScrollChangedListener {
+            val sy = scroll.scrollY
+            if (sy >= hideThreshold && System.currentTimeMillis() >= suppressHideUntilMs) {
+                setHostTopBarHidden(true)
+            } else if (sy <= showThreshold) {
+                setHostTopBarHidden(false)
+            }
+        }
+    }
+
+    private fun restoreTopBarSafely(keepFocusOn: View?) {
+        suppressHideUntilMs = System.currentTimeMillis() + 350L
+        if (topBarHiddenState) {
+            setHostTopBarHidden(false)
+            keepFocusOn?.post { keepFocusOn.requestFocus() }
+        }
+    }
+
+    private fun setHostTopBarHidden(hidden: Boolean) {
+        if (topBarHiddenState == hidden) return
+        topBarHiddenState = hidden
+        runCatching {
+            val cls = Class.forName("com.aiotvlauncher.ui.shell.ShellChrome")
+            val inst = cls.getField("INSTANCE").get(null)
+            val applyMethod = cls.getMethod("apply", Map::class.java)
+            if (hidden) {
+                applyMethod.invoke(inst, mapOf("box_manager" to false))
+            } else {
+                applyMethod.invoke(inst, emptyMap<String, Boolean>())
             }
         }
     }
