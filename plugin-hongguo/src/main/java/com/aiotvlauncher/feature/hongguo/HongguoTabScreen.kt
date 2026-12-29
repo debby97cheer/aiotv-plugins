@@ -301,14 +301,19 @@ fun HongguoTabScreen(
                 }
             }
             val (newItems, more, nextCursor) = result
+            val appendedCount: Int
             items = if (reset) {
+                appendedCount = newItems.size
                 newItems
             } else {
                 val existingIds = items.asSequence().map { it.series.id }.toHashSet()
-                items + newItems.filter { existingIds.add(it.series.id) }
+                val fresh = newItems.filter { existingIds.add(it.series.id) }
+                appendedCount = fresh.size
+                items + fresh
             }
             page = targetPage
-            hasMore = more
+            // 排行榜接口有时第 1 页返回 hasMore=false 但仍可继续翻页：只要本次有新数据且数量>=8即允许继续翻页
+            hasMore = if (filterActive) (nextCursor != null) else (more || (appendedCount >= 8 && targetPage < 50))
             discoveryCursor = nextCursor
             errorMsg = null
         } catch (e: Throwable) {
@@ -488,7 +493,7 @@ fun HongguoTabScreen(
                         Text(
                             text = when (channel) {
                                 HgChannel.MINE -> "本机观看与收藏记录 · 共 ${items.size} 部"
-                                else -> "${channel.label} · 下滑无限加载更多"
+                                else -> "${channel.label} · 第 $page 页 · 共 ${items.size} 部"
                             },
                             color = HgColors.TextSecondary,
                             fontSize = 12.sp,
@@ -496,6 +501,22 @@ fun HongguoTabScreen(
                     }
 
                     Spacer(Modifier.width(4.dp))
+                    if (channel != HgChannel.MINE && !filterActive) {
+                        if (page > 1) {
+                            HgSmallChip("◀ 上一页") {
+                                scope.launch {
+                                    runCatching { gridState.scrollToItem(0) }
+                                    fetchPage((page - 1).coerceAtLeast(1), reset = true)
+                                }
+                            }
+                        }
+                        HgSmallChip("下一页 ▶") {
+                            scope.launch {
+                                runCatching { gridState.scrollToItem(0) }
+                                fetchPage(page + 1, reset = true)
+                            }
+                        }
+                    }
                     HgSmallChip("刷新") { refreshNonce++ }
                 }
 
@@ -582,11 +603,33 @@ fun HongguoTabScreen(
                                             hasMore -> HgSmallChip("加载更多") {
                                                 scope.launch { fetchPage(page + 1, reset = false) }
                                             }
-                                            else -> Text(
-                                                "已全部加载（共 ${items.size} 部）",
-                                                color = HgColors.TextMuted,
-                                                fontSize = 12.sp,
-                                            )
+                                            else -> Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                if (channel != HgChannel.MINE && !filterActive && page > 1) {
+                                                    HgSmallChip("◀ 上一页") {
+                                                        scope.launch {
+                                                            runCatching { gridState.scrollToItem(0) }
+                                                            fetchPage((page - 1).coerceAtLeast(1), reset = true)
+                                                        }
+                                                    }
+                                                }
+                                                if (channel != HgChannel.MINE && !filterActive) {
+                                                    HgSmallChip("下一页 ▶") {
+                                                        scope.launch {
+                                                            runCatching { gridState.scrollToItem(0) }
+                                                            fetchPage(page + 1, reset = true)
+                                                        }
+                                                    }
+                                                } else {
+                                                    Text(
+                                                        "已全部加载（共 ${items.size} 部）",
+                                                        color = HgColors.TextMuted,
+                                                        fontSize = 12.sp,
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }

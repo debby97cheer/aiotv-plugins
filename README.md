@@ -8,14 +8,14 @@ AioTVLauncher（开源极简底座版）官方扩展功能插件仓库。
 
 | 顶栏名称 | 插件 ID | 当前版本 | 分类 | 功能简介 |
 | :--- | :--- | :--- | :--- | :--- |
-| 商店 | `official.store` | v1.0.0 | 应用 | Open Shelf 开源应用商店 |
+| 商店 | `official.store` | v1.0.1 | 应用 | Open Shelf 开源应用商店 |
 | 动漫 | `official.anime` | v1.0.1 | 影音 | Bangumi 番剧目录、追番时间表与多源看番 |
 | 直播 | `official.live` | v1.0.0 | 直播 | M3U/TXT 电视直播源、自定义 UA 与后台测速 |
 | 音乐 | `official.music` | v1.0.0 | 影音 | 沉浸歌词、动态封面、多音源与锁屏播放 |
 | B站 | `official.bili` | v1.0.0 | 社区 | 哔哩哔哩热门分区、弹幕与高清直连播放 |
 | A站 | `official.acfun` | v1.0.0 | 社区 | AcFun 热门稿件与弹幕播放 |
 | 抖音 | `official.douyin` | v1.0.0 | 社区 | 竖屏/大屏短视频刷流与预加载 |
-| 红果 | `official.hongguo` | v1.0.1 | 短剧 | 红果短剧榜单、多维筛选与全集连播 |
+| 红果 | `official.hongguo` | v1.0.2 | 短剧 | 红果短剧榜单、多维筛选与全集连播 |
 | 短剧 | `official.drama` | v1.0.0 | 短剧 | 自定义苹果CMS / JSON 短剧站源聚合 |
 | 阅读 | `official.reader` | v1.0.0 | 阅读 | Legado 书源、本地 TXT / EPUB / CBZ 漫画阅读 |
 | 壁纸 | `official.wallpaper` | v1.3.2 | 工具 | 国内直连4K（10大分类）、必应4K历史、Wallhaven、Pixiv与动态视频壁纸，16路高并发+磁盘缓存秒开出图、支持长按收藏★与一键设动态桌面 |

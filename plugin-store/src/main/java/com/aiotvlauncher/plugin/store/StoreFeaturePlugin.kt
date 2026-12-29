@@ -11,7 +11,7 @@ import com.aiotvlauncher.plugin.sdk.AioHostContext
 class StoreFeaturePlugin : AioFeaturePlugin {
     override val id: String = "official.store"
     override val tabLabel: String = "商店"
-    override val version: String = "1.0.0"
+    override val version: String = "1.0.1"
     override val author: String = "AioTV Official"
     override val description: String = "Open Shelf 开源应用商店，按需发现并安装电视端开源应用"
 
