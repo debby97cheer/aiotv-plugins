@@ -1,0 +1,9 @@
+{
+  "id": "com.aiotv.boxmanager",
+  "tabLabel": "管家",
+  "entryClass": "com.aiotv.boxmanager.BoxManagerPlugin",
+  "version": "1.0.0",
+  "author": "Community",
+  "description": "局域网跨屏快传、11类全能自动导源（支持ZIP压缩包递归识别）、盒子硬件状态监控与本机应用管理",
+  "minApiVersion": 1
+}

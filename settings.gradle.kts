@@ -1,4 +1,4 @@
-﻿pluginManagement {
+pluginManagement {
     repositories {
         maven("https://maven.aliyun.com/repository/gradle-plugin")
         maven("https://dl.google.com/dl/android/maven2/")
@@ -33,3 +33,4 @@ include(":plugin-reader")
 include(":plugin-wallpaper")
 include(":plugin-ltx")
 include(":plugin-tv")
+include(":plugin-boxmanager")
