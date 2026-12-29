@@ -134,7 +134,7 @@
                         "name":  "红果短剧",
                         "tabLabel":  "红果",
                         "category":  "短剧",
-                        "version":  "1.0.3",
+                        "version":  "1.0.2",
                         "author":  "AioTV Official",
                         "description":  "红果短剧榜单、多维筛选与全集连播（修复触底自动加载更多并新增顶部/底部翻页按钮）",
                         "apkFile":  "aiotv-plugin-hongguo-v1.0.2.apk",
