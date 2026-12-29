@@ -37,13 +37,14 @@ class XhsPlugin : AioFeaturePlugin {
 
     override val id: String = "com.aiotv.xhs"
     override val tabLabel: String = "小红书"
-    override val version: String = "1.0.0"
+    override val version: String = "1.1.0"
     override val author: String = "Community"
     override val description: String =
         "小红书大屏原生瀑布流：隐藏 WebView 自动签名防失效、多频道发现流、关键词搜索、图文分屏画廊、视频直连 Media3 与官方扫码登录"
 
     private var scope: CoroutineScope? = null
     private var slideshowJob: Job? = null
+    private var loginWatchJob: Job? = null
     private var engine: XhsWebEngine? = null
 
     private var appContext: Context? = null
@@ -305,6 +306,8 @@ class XhsPlugin : AioFeaturePlugin {
         setHostTopBarHidden(false)
         slideshowJob?.cancel()
         slideshowJob = null
+        loginWatchJob?.cancel()
+        loginWatchJob = null
         scope?.cancel()
         scope = null
         engine?.destroy()
@@ -365,34 +368,25 @@ class XhsPlugin : AioFeaturePlugin {
         scope?.launch {
             try {
                 val cards: List<XhsNoteCard> = if (currentSearchKeyword.isNotBlank()) {
-                    val list = eng.searchNotes(currentSearchKeyword, searchPage)
-                    if (list.isNotEmpty()) searchPage++
-                    list
+                    if (reset) eng.searchNotes(currentSearchKeyword) else eng.loadNextPage()
                 } else {
-                    var list = emptyList<XhsNoteCard>()
-                    // 推荐首屏优先读取 SSR 初始瀑布流（零延迟、免签名）
-                    if (reset && activeChannel.id == "homefeed_recommend") {
-                        list = eng.readInitialFeeds()
-                    }
-                    if (list.isEmpty()) {
-                        val (fetched, nextCur) = eng.fetchHomeFeed(activeChannel.id, cursorScore)
-                        cursorScore = nextCur
-                        list = fetched
-                    }
-                    list
+                    if (reset) eng.loadChannelFeed(activeChannel.id, activeChannel.label)
+                    else eng.loadNextPage()
                 }
 
                 updateLoginBadge()
                 val fresh = cards.filter { displayedIds.add(it.id) }
                 if (fresh.isEmpty() && displayedIds.isEmpty()) {
-                    statusBanner?.text = "未获取到笔记（可能触发登录墙或滑块验证），请点击右上角「扫码登录」完成登录后刷新。"
+                    statusBanner?.text = "暂未获取到笔记（可能触发登录或滑块验证），可点击右上角「扫码登录 / 切换」检查。"
+                } else if (fresh.isEmpty()) {
+                    hostRef?.showToast("暂时没有更多新笔记了")
                 } else {
                     appendCardsToWaterfall(ctx, fresh)
-                    statusBanner?.text = "$modeLabel · 已加载 ${displayedIds.size} 条笔记（点击卡片查看图文/播视频）"
+                    statusBanner?.text = "$modeLabel · 已加载 ${displayedIds.size} 条笔记（点击卡片查看多图/视频/评论/点赞收藏）"
                     loadMoreBtn?.visibility = View.VISIBLE
                 }
             } catch (e: Throwable) {
-                statusBanner?.text = "加载异常：${e.message}（可点击「扫码登录」检查网络或过验证）"
+                statusBanner?.text = "加载异常：${e.message}"
             } finally {
                 isLoading = false
             }
@@ -619,7 +613,7 @@ class XhsPlugin : AioFeaturePlugin {
         }
 
         if (detail.isVideo && !detail.videoUrl.isNullOrBlank()) {
-            ctrlRow.addView(makePill(ctx, "▶ 全屏播放视频 (Media3)", active = true) {
+            ctrlRow.addView(makePill(ctx, "▶ 播放视频", active = true) {
                 hostRef?.openPlayer(
                     AioPlayRequest(
                         title = detail.title,
@@ -635,7 +629,7 @@ class XhsPlugin : AioFeaturePlugin {
         if (images.size > 1) {
             ctrlRow.addView(makePill(ctx, "← 上一张") { showImageAt(curImgIdx - 1) }.apply {
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                    .apply { marginStart = dp(ctx, 8) }
+                    .apply { marginStart = dp(ctx, 6) }
             })
             val slideBtn = makePill(ctx, "轮播") {
                 isSlideshow = !isSlideshow
@@ -651,17 +645,59 @@ class XhsPlugin : AioFeaturePlugin {
                 showImageAt(curImgIdx)
             }.apply {
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                    .apply { marginStart = dp(ctx, 8) }
+                    .apply { marginStart = dp(ctx, 6) }
             }
             ctrlRow.addView(slideBtn)
             ctrlRow.addView(makePill(ctx, "下一张 →") { showImageAt(curImgIdx + 1) }.apply {
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                    .apply { marginStart = dp(ctx, 8) }
+                    .apply { marginStart = dp(ctx, 6) }
             })
         }
+
+        // 红心点赞与星星收藏按钮
+        var likedState = detail.liked
+        var collectedState = detail.collected
+        lateinit var likeBtn: TextView
+        likeBtn = makePill(ctx, if (likedState) "♥ 已赞" else "♡ 点赞", active = likedState) {
+            scope?.launch {
+                val res = engine?.toggleInteractOnPage(isCollect = false)
+                if (res?.isSuccess == true) {
+                    likedState = !likedState
+                    likeBtn.text = if (likedState) "♥ 已赞" else "♡ 点赞"
+                    likeBtn.background = focusablePillBg(ctx, likedState)
+                    hostRef?.showToast(if (likedState) "已红心点赞" else "已取消点赞")
+                } else {
+                    hostRef?.showToast(res?.exceptionOrNull()?.message ?: "操作失败，请先登录")
+                }
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { marginStart = dp(ctx, 6) }
+        }
+        ctrlRow.addView(likeBtn)
+
+        lateinit var collectBtn: TextView
+        collectBtn = makePill(ctx, if (collectedState) "★ 已藏" else "☆ 收藏", active = collectedState) {
+            scope?.launch {
+                val res = engine?.toggleInteractOnPage(isCollect = true)
+                if (res?.isSuccess == true) {
+                    collectedState = !collectedState
+                    collectBtn.text = if (collectedState) "★ 已藏" else "☆ 收藏"
+                    collectBtn.background = focusablePillBg(ctx, collectedState)
+                    hostRef?.showToast(if (collectedState) "已收藏笔记" else "已取消收藏")
+                } else {
+                    hostRef?.showToast(res?.exceptionOrNull()?.message ?: "操作失败，请先登录")
+                }
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { marginStart = dp(ctx, 6) }
+        }
+        ctrlRow.addView(collectBtn)
+
         ctrlRow.addView(makePill(ctx, "关闭") { closeOverlay() }.apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                .apply { marginStart = dp(ctx, 8) }
+                .apply { marginStart = dp(ctx, 6) }
         })
         leftCol.addView(ctrlRow)
         rootCard.addView(leftCol)
@@ -746,10 +782,12 @@ class XhsPlugin : AioFeaturePlugin {
         ctrlRow.getChildAt(0)?.requestFocus()
     }
 
-    // ──────────────────────── 官方网页扫码登录 / 滑块验证浮层 ────────────────────────
+    // ──────────────────────── 官方网页扫码登录 / 滑块验证浮层（自动感知登录 + 禁抢焦点） ────────────────────────
     private fun openWebLoginOrCaptchaOverlay(ctx: Context) {
         val ov = overlayContainer ?: return
         ov.removeAllViews()
+        loginWatchJob?.cancel()
+        val wasLoggedIn = engine?.hasLoginCookie() == true
 
         val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -771,14 +809,15 @@ class XhsPlugin : AioFeaturePlugin {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { bottomMargin = dp(ctx, 10) }
         }
-        bar.addView(TextView(ctx).apply {
-            text = "小红书官方网页扫码登录 / 滑块验证（完成后点击右侧按钮回到原生瀑布流）"
+        val tipTv = TextView(ctx).apply {
+            text = "请用手机小红书 App 扫码登录（扫码确认后 1 秒内自动返回瀑布流，也可按 OK/返回键手动退出）"
             setTextColor(COLOR_TEXT_PRIMARY)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.DEFAULT_BOLD
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        val doneBtn = makePill(ctx, "完成并返回原生瀑布流", active = true) {
+        }
+        bar.addView(tipTv)
+        val doneBtn = makePill(ctx, "完成并返回瀑布流", active = true) {
             closeOverlay()
             updateLoginBadge()
             loadFeed(reset = true)
@@ -787,15 +826,39 @@ class XhsPlugin : AioFeaturePlugin {
         card.addView(bar)
 
         val webContainer = FrameLayout(ctx).apply {
+            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
         }
         attachWebViewTo(webContainer)
-        engine?.webView?.alpha = 1f
+        engine?.webView?.apply {
+            alpha = 1f
+            isFocusable = false
+            isFocusableInTouchMode = false
+        }
+        if (!wasLoggedIn) {
+            engine?.loadUrlOnMain("https://www.xiaohongshu.com/explore")
+        }
         card.addView(webContainer)
 
         ov.addView(card)
         ov.visibility = View.VISIBLE
-        doneBtn.requestFocus()
+        doneBtn.post { doneBtn.requestFocus() }
+
+        // 自动每秒检测登录态：一旦手机端确认登录写入 web_session，立刻自动关闭浮层并刷新瀑布流
+        if (!wasLoggedIn) {
+            loginWatchJob = scope?.launch {
+                while (isActive) {
+                    delay(1000)
+                    if (engine?.hasLoginCookie() == true) {
+                        hostRef?.showToast("扫码登录成功，正在加载全部频道瀑布流...")
+                        closeOverlay()
+                        updateLoginBadge()
+                        loadFeed(reset = true)
+                        break
+                    }
+                }
+            }
+        }
     }
 
     private fun showSearchDialog(ctx: Context) {
@@ -855,7 +918,7 @@ class XhsPlugin : AioFeaturePlugin {
 
     private fun closeOverlay() {
         slideshowJob?.cancel()
-        // 确保如果 WebView 刚才在前台登录浮层，立刻安全收回后台 1x1 容器
+        loginWatchJob?.cancel()
         hiddenWebHolder?.let { holder ->
             if (engine?.webView?.parent !== holder) {
                 attachWebViewTo(holder)

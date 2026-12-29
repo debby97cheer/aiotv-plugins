@@ -47,6 +47,8 @@ data class XhsNoteDetail(
     val likes: String,
     val collects: String,
     val commentsCount: String,
+    val liked: Boolean,
+    val collected: Boolean,
     val isVideo: Boolean,
     val images: List<String>,
     val videoUrl: String?,
@@ -137,22 +139,39 @@ object XhsParser {
         val user = note?.optJSONObject("user")
         val author = user?.optString("nickname").orEmpty().ifBlank { fallbackCard.author }
         val interact = note?.optJSONObject("interact_info") ?: note?.optJSONObject("interactInfo")
-        val likes = interact?.optString("liked_count").orEmpty().ifBlank { fallbackCard.likes }
-        val collects = interact?.optString("collected_count").orEmpty().ifBlank { "0" }
-        val commCnt = interact?.optString("comment_count").orEmpty().ifBlank { "0" }
+        val likes = interact?.optString("liked_count").orEmpty()
+            .ifBlank { interact?.optString("likedCount").orEmpty() }
+            .ifBlank { fallbackCard.likes }
+        val collects = interact?.optString("collected_count").orEmpty()
+            .ifBlank { interact?.optString("collectedCount").orEmpty() }
+            .ifBlank { "0" }
+        val commCnt = interact?.optString("comment_count").orEmpty()
+            .ifBlank { interact?.optString("commentCount").orEmpty() }
+            .ifBlank { "0" }
+        val liked = interact?.optBoolean("liked", false) ?: false
+        val collected = interact?.optBoolean("collected", false) ?: false
 
         val images = mutableListOf<String>()
         val imgArr = note?.optJSONArray("image_list") ?: note?.optJSONArray("imageList")
         if (imgArr != null) {
             for (i in 0 until imgArr.length()) {
                 val imgObj = imgArr.optJSONObject(i) ?: continue
+                val infoList = imgObj.optJSONArray("info_list") ?: imgObj.optJSONArray("infoList")
+                val fromInfo = infoList?.let { il ->
+                    var best = ""
+                    for (k in 0 until il.length()) {
+                        val candidate = il.optJSONObject(k)?.optString("url").orEmpty()
+                        if (candidate.isNotBlank()) best = candidate
+                    }
+                    best
+                }.orEmpty()
                 val u = normalizeImg(
                     imgObj.optString("url_default")
                         .ifBlank { imgObj.optString("urlDefault") }
+                        .ifBlank { imgObj.optString("url_pre") }
+                        .ifBlank { imgObj.optString("urlPre") }
+                        .ifBlank { fromInfo }
                         .ifBlank { imgObj.optString("url") }
-                        .ifBlank {
-                            imgObj.optJSONArray("info_list")?.optJSONObject(0)?.optString("url").orEmpty()
-                        }
                 )
                 if (u.isNotBlank()) images += u
             }
@@ -161,7 +180,7 @@ object XhsParser {
             images += fallbackCard.coverUrl
         }
 
-        // 提取无水印视频流 URL（优先 h264 master_url -> backup_urls -> origin_video_key）
+        // 提取无水印视频流 URL（优先 h264 -> h265 -> origin_video_key -> DOM <video> src）
         var videoUrl: String? = null
         val videoObj = note?.optJSONObject("video")
         if (videoObj != null) {
@@ -170,11 +189,17 @@ object XhsParser {
             val h265 = stream?.optJSONArray("h265")
             videoUrl = extractStreamUrl(h264) ?: extractStreamUrl(h265)
             if (videoUrl.isNullOrBlank()) {
-                val originKey = videoObj.optJSONObject("consumer")?.optString("origin_video_key").orEmpty()
+                val consumer = videoObj.optJSONObject("consumer")
+                val originKey = consumer?.optString("origin_video_key").orEmpty()
+                    .ifBlank { consumer?.optString("originVideoKey").orEmpty() }
                 if (originKey.isNotBlank()) {
                     videoUrl = "https://sns-video-bd.xhscdn.com/$originKey"
                 }
             }
+        }
+        if (videoUrl.isNullOrBlank()) {
+            val domUrl = root?.optString("domVideoUrl").orEmpty().trim()
+            if (domUrl.startsWith("http")) videoUrl = domUrl
         }
 
         val isVideo = fallbackCard.isVideo || !videoUrl.isNullOrBlank() ||
@@ -189,6 +214,8 @@ object XhsParser {
             likes = likes,
             collects = collects,
             commentsCount = commCnt,
+            liked = liked,
+            collected = collected,
             isVideo = isVideo,
             images = images,
             videoUrl = videoUrl,

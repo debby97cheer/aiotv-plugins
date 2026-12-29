@@ -1,7 +1,7 @@
 {
     "schemaVersion":  1,
     "repository":  "https://github.com/debby97cheer/aiotv-plugins",
-    "updatedAt":  "2026-12-29T23:14:53+08:00",
+    "updatedAt":  "2026-12-29T23:16:29+08:00",
     "plugins":  [
                     {
                         "id":  "official.store",
@@ -214,20 +214,6 @@
                         "minApiVersion":  1
                     },
                     {
-                        "id":  "com.aiotv.xhs",
-                        "name":  "小红书 TV",
-                        "tabLabel":  "小红书",
-                        "category":  "社区",
-                        "version":  "1.0.0",
-                        "author":  "Community",
-                        "description":  "小红书大屏原生瀑布流：隐藏 WebView 自动签名防失效、多频道发现流、关键词搜索、图文分屏画廊、视频直连 Media3 与官方扫码登录",
-                        "apkFile":  "aiotv-plugin-xhs-v1.0.0.apk",
-                        "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-xhs-v1.0.0.apk",
-                        "sizeBytes":  687200,
-                        "sha256":  "34ea22ca942363dde77118ef42d0058b7855f83288989f1e13de71a8a3ec8e05",
-                        "minApiVersion":  1
-                    },
-                    {
                         "id":  "com.aiotv.fnnas",
                         "name":  "飞牛 NAS (fnOS)",
                         "tabLabel":  "飞牛",
@@ -239,6 +225,20 @@
                         "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-fnnas-v1.1.1.apk",
                         "sizeBytes":  734091,
                         "sha256":  "96e160932d9113555bac63392a7762cada0ba287d702318e1f8ce258cfb7fc74",
+                        "minApiVersion":  1
+                    },
+                    {
+                        "id":  "com.aiotv.xhs",
+                        "name":  "小红书 TV",
+                        "tabLabel":  "小红书",
+                        "category":  "社区",
+                        "version":  "1.1.0",
+                        "author":  "Community",
+                        "description":  "小红书大屏原生瀑布流：官方页面驱动+全局Hook全分区免拒签、扫码自动感知登录、多图/视频Media3/热门评论与红心点赞收藏",
+                        "apkFile":  "aiotv-plugin-xhs-v1.1.0.apk",
+                        "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-xhs-v1.1.0.apk",
+                        "sizeBytes":  693129,
+                        "sha256":  "4cff519397f2fa3b9e17247dd8f191c77c060edd46b69414f5ce0a9db2265ddb",
                         "minApiVersion":  1
                     }
                 ]
