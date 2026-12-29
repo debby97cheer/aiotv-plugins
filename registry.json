@@ -1,7 +1,7 @@
 {
     "schemaVersion":  1,
     "repository":  "https://github.com/debby97cheer/aiotv-plugins",
-    "updatedAt":  "2026-12-29T22:41:30+08:00",
+    "updatedAt":  "2026-12-29T22:48:56+08:00",
     "plugins":  [
                     {
                         "id":  "official.store",
@@ -225,6 +225,20 @@
                         "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-fnnas-v1.1.0.apk",
                         "sizeBytes":  732300,
                         "sha256":  "ebd1ff94a75221c5d8699c12a6c21ee3dcf3d5614275f6936255142c7650b481",
+                        "minApiVersion":  1
+                    },
+                    {
+                        "id":  "com.aiotv.xhs",
+                        "name":  "小红书 TV",
+                        "tabLabel":  "小红书",
+                        "category":  "社区",
+                        "version":  "1.0.0",
+                        "author":  "Community",
+                        "description":  "小红书大屏原生瀑布流：隐藏 WebView 自动签名防失效、多频道发现流、关键词搜索、图文分屏画廊、视频直连 Media3 与官方扫码登录",
+                        "apkFile":  "aiotv-plugin-xhs-v1.0.0.apk",
+                        "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-xhs-v1.0.0.apk",
+                        "sizeBytes":  687200,
+                        "sha256":  "34ea22ca942363dde77118ef42d0058b7855f83288989f1e13de71a8a3ec8e05",
                         "minApiVersion":  1
                     }
                 ]
