@@ -2,7 +2,7 @@
   "id": "official.ltx",
   "tabLabel": "资源库",
   "entryClass": "com.aiotvlauncher.plugin.ltx.LtxFeaturePlugin",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "author": "AioTV Official",
   "description": "原生遥控器资源库目录，点击海报自动以番号并发搜索扩展片源与 WeBox 脚本一键直连播放",
   "minApiVersion": 1

@@ -225,7 +225,8 @@ fun LtxScreen(
         forceNetwork: Boolean = false,
     ) {
         val cleanQ = q.trim()
-        // 非搜索且非强制刷新：先尝试命中本地离线/内存缓存实现秒切，若缓存新鲜则免重复拉网
+        // 离线优先：非搜索且非手动点击「刷新」时，只要命中本地缓存即直接秒开展示（不再因 15 分钟过期强行连网），
+        // 方便关闭代理后离线浏览，需要实时更新时开代理点右上角「刷新」即可。
         if (cleanQ.isEmpty() && !forceNetwork) {
             val cached = LtxCatalogCache.load(context, sort, actor, offset)
             if (cached != null) {
@@ -236,10 +237,8 @@ fun LtxScreen(
                 pageOffset = cached.page.offset
                 lastLoadedAtMs = cached.savedAtMs
                 catalogError = null
-                if (LtxCatalogCache.isFresh(cached)) {
-                    loadingCatalog = false
-                    return
-                }
+                loadingCatalog = false
+                return
             }
         }
         val wv = webViewRef ?: return
@@ -1108,6 +1107,10 @@ private fun LtxPosterCard(
     val imgReq = remember(item.cover, cookieHeader) {
         ImageRequest.Builder(context)
             .data(item.cover)
+            .diskCacheKey(item.cover)
+            .memoryCacheKey(item.cover)
+            .diskCachePolicy(coil.request.CachePolicy.ENABLED)
+            .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
             .apply {
                 addHeader("Referer", LTX_HOME_URL)
                 if (cookieHeader.isNotBlank()) addHeader("Cookie", cookieHeader)
@@ -1240,6 +1243,10 @@ private fun LtxItemSearchPlayDialog(
     val imgReq = remember(item.cover, cookieHeader) {
         ImageRequest.Builder(context)
             .data(item.cover)
+            .diskCacheKey(item.cover)
+            .memoryCacheKey(item.cover)
+            .diskCachePolicy(coil.request.CachePolicy.ENABLED)
+            .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
             .apply {
                 addHeader("Referer", LTX_HOME_URL)
                 if (cookieHeader.isNotBlank()) addHeader("Cookie", cookieHeader)

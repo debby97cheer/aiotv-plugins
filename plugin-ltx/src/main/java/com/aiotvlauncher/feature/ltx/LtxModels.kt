@@ -67,7 +67,7 @@ internal object LtxCatalogCache {
 
     private const val DIR_NAME = "ltx_cache"
     private const val ACTORS_FILE = "actors_v1.json"
-    private const val MAX_DISK_FILES = 24
+    private const val MAX_DISK_FILES = 80
     internal const val FRESH_MS = 15L * 60L * 1000L
 
     private val mem = ConcurrentHashMap<String, Entry>()

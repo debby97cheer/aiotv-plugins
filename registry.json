@@ -1,4 +1,4 @@
-{
+﻿{
     "schemaVersion":  1,
     "repository":  "https://github.com/debby97cheer/aiotv-plugins",
     "updatedAt":  "2026-12-29T23:23:12+08:00",
@@ -134,7 +134,7 @@
                         "name":  "红果短剧",
                         "tabLabel":  "红果",
                         "category":  "短剧",
-                        "version":  "1.0.2",
+                        "version":  "1.0.3",
                         "author":  "AioTV Official",
                         "description":  "红果短剧榜单、多维筛选与全集连播（修复触底自动加载更多并新增顶部/底部翻页按钮）",
                         "apkFile":  "aiotv-plugin-hongguo-v1.0.2.apk",
@@ -162,13 +162,13 @@
                         "name":  "资源库",
                         "tabLabel":  "资源库",
                         "category":  "扩展",
-                        "version":  "1.0.2",
+                        "version":  "1.0.3",
                         "author":  "AioTV Official",
                         "description":  "原生遥控器资源库目录，点击海报自动以番号并发搜索扩展片源与 WeBox 脚本一键直连播放",
-                        "apkFile":  "aiotv-plugin-ltx-v1.0.2.apk",
-                        "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-ltx-v1.0.2.apk",
-                        "sizeBytes":  752822,
-                        "sha256":  "0e3687e8fc57a6dde5564c113aef0034cb901607a0efa0af8c0fe117ba1e3a0d",
+                        "apkFile":  "aiotv-plugin-ltx-v1.0.3.apk",
+                        "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-ltx-v1.0.3.apk",
+                        "sizeBytes":  753013,
+                        "sha256":  "043f9c5f8f9f4e9fd8e35bdbfa392f245cd9ba262ce165f307b01910669b088b",
                         "minApiVersion":  1
                     },
                     {
