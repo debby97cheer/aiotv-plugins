@@ -20,7 +20,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
-import android.view.TextureView
+import android.view.SurfaceView
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
@@ -76,7 +76,7 @@ class GrandmaTvFeaturePlugin : AioFeaturePlugin {
 
     override val id: String = "official.tv"
     override val tabLabel: String = "电视"
-    override val version: String = "1.0.0"
+    override val version: String = "1.0.1"
     override val author: String = "AioTV Official"
     override val description: String =
         "极简大字央视/卫视直播（GrandmaTV 插件版）：进页自动隐藏导航栏全屏秒播、咪咕多路兜底防缓冲、上下键换台与退出恢复顶栏"
@@ -100,17 +100,26 @@ class GrandmaTvFeaturePlugin : AioFeaturePlugin {
     }
 
     private fun releaseActive() {
-        setHostTopBarVisible(true)
+        setHostTopBarHiddenHold(false)
         activeRoot?.release()
         activeRoot = null
     }
 
     companion object {
-        internal fun setHostTopBarVisible(visible: Boolean) {
+        /**
+         * 使用宿主 ShellChrome.apply(hold) 锁定隐藏顶栏，避免切 Tab 后的异步 show() 把顶栏重新顶出；
+         * 退出时释放 hold 恢复顶栏。
+         */
+        internal fun setHostTopBarHiddenHold(hidden: Boolean) {
             runCatching {
                 val cls = Class.forName("com.aiotvlauncher.ui.shell.ShellChrome")
                 val inst = cls.getField("INSTANCE").get(null)
-                cls.getMethod("setVisible", Boolean::class.javaPrimitiveType).invoke(inst, visible)
+                val applyMethod = cls.getMethod("apply", Map::class.java)
+                if (hidden) {
+                    applyMethod.invoke(inst, mapOf("tv_live" to false))
+                } else {
+                    applyMethod.invoke(inst, emptyMap<String, Boolean>())
+                }
             }
         }
     }
@@ -132,7 +141,7 @@ private class TvComposeViewHost(
     private val density = context.resources.displayMetrics.density
 
     private val videoContainer: FrameLayout
-    private val textureView: TextureView
+    private val surfaceView: SurfaceView
     private val channelBanner: LinearLayout
     private val tvBannerNum: TextView
     private val tvBannerName: TextView
@@ -236,13 +245,13 @@ private class TvComposeViewHost(
         keepScreenOn = true
         descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
 
-        // 1. 全屏视频层（TextureView，避免 SurfaceView Z-order 遮挡抽屉与顶栏）
+        // 1. 全屏视频层（SurfaceView 硬件 Overlay 直出，与独立版 GrandmaTV 同等满帧秒播）
         videoContainer = FrameLayout(context).apply {
             setBackgroundColor(Color.BLACK)
         }
-        textureView = TextureView(context)
+        surfaceView = SurfaceView(context)
         videoContainer.addView(
-            textureView,
+            surfaceView,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.CENTER)
         )
         addView(videoContainer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -386,7 +395,7 @@ private class TvComposeViewHost(
         }
         btnShowNav = makeActionButton("导航栏") {
             hideDrawer()
-            GrandmaTvFeaturePlugin.setHostTopBarVisible(true)
+            GrandmaTvFeaturePlugin.setHostTopBarHiddenHold(false)
             host.returnToTopNav()
         }
         btnCloseDrawer = makeActionButton("关闭") { hideDrawer() }
@@ -429,10 +438,11 @@ private class TvComposeViewHost(
         }
         drawerPanel.addView(hintBar)
 
-        lvChannels = ListView(context).apply {
+        lvChannels = TvChannelComposeViewList(context).apply {
             divider = null
             dividerHeight = dp(6)
             isVerticalScrollBarEnabled = true
+            itemsCanFocus = false
             adapter = channelAdapter
             setSelector(android.R.color.transparent)
             setOnItemClickListener { _, _, position, _ ->
@@ -483,22 +493,24 @@ private class TvComposeViewHost(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        // 进入「电视」Tab 自动隐藏宿主顶部导航栏并接管遥控器焦点
-        GrandmaTvFeaturePlugin.setHostTopBarVisible(false)
-        val focusTask = Runnable {
-            if (!released && drawerPanel.visibility != View.VISIBLE) {
+        // 进入「电视」Tab 持锁隐藏宿主顶部导航栏并接管遥控器焦点
+        val lockHideAndFocus = Runnable {
+            if (released) return@Runnable
+            GrandmaTvFeaturePlugin.setHostTopBarHiddenHold(true)
+            if (drawerPanel.visibility != View.VISIBLE) {
                 requestFocusFromTouch()
                 requestFocus()
             }
         }
-        post(focusTask)
-        uiHandler.postDelayed(focusTask, 280L)
-        uiHandler.postDelayed(focusTask, 650L)
+        GrandmaTvFeaturePlugin.setHostTopBarHiddenHold(true)
+        post(lockHideAndFocus)
+        uiHandler.postDelayed(lockHideAndFocus, 180L)
+        uiHandler.postDelayed(lockHideAndFocus, 500L)
     }
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
-        GrandmaTvFeaturePlugin.setHostTopBarVisible(true)
+        GrandmaTvFeaturePlugin.setHostTopBarHiddenHold(false)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -512,7 +524,7 @@ private class TvComposeViewHost(
         if (parentW <= 0 || parentH <= 0 || videoWidth <= 0 || videoHeight <= 0) return
         val videoRatio = videoWidth.toFloat() / videoHeight.toFloat()
         val viewRatio = parentW.toFloat() / parentH.toFloat()
-        val lp = textureView.layoutParams as LayoutParams
+        val lp = surfaceView.layoutParams as LayoutParams
         if (videoRatio > viewRatio) {
             lp.width = parentW
             lp.height = (parentW / videoRatio).toInt().coerceAtLeast(1)
@@ -521,7 +533,7 @@ private class TvComposeViewHost(
             lp.width = (parentH * videoRatio).toInt().coerceAtLeast(1)
         }
         lp.gravity = Gravity.CENTER
-        textureView.layoutParams = lp
+        surfaceView.layoutParams = lp
     }
 
     private fun initPlayer() {
@@ -591,13 +603,13 @@ private class TvComposeViewHost(
                 scheduleAutoReconnect(hint, forceRecreatePlayer = isDecoderErr)
             }
         })
-        exo.setVideoTextureView(textureView)
+        exo.setVideoSurfaceView(surfaceView)
         player = exo
     }
 
     private fun recreatePlayer() {
         runCatching {
-            player?.clearVideoTextureView(textureView)
+            player?.clearVideoSurfaceView(surfaceView)
             player?.release()
         }
         player = null
@@ -911,8 +923,8 @@ private class TvComposeViewHost(
             hideDrawer()
             return true
         }
-        // 退出全屏电视时自动恢复宿主导航栏，并返回 false 让宿主把焦点平滑交回顶栏
-        GrandmaTvFeaturePlugin.setHostTopBarVisible(true)
+        // 退出全屏电视时释放隐藏锁自动恢复宿主导航栏，并返回 false 让宿主把焦点交回顶栏
+        GrandmaTvFeaturePlugin.setHostTopBarHiddenHold(false)
         return false
     }
 
@@ -957,7 +969,7 @@ private class TvComposeViewHost(
                     }
                     KeyEvent.KEYCODE_BACK,
                     KeyEvent.KEYCODE_ESCAPE -> {
-                        GrandmaTvFeaturePlugin.setHostTopBarVisible(true)
+                        GrandmaTvFeaturePlugin.setHostTopBarHiddenHold(false)
                         host.returnToTopNav()
                         return true
                     }
@@ -1132,7 +1144,7 @@ private class TvComposeViewHost(
             screenReceiverRegistered = false
         }
         runCatching {
-            player?.clearVideoTextureView(textureView)
+            player?.clearVideoSurfaceView(surfaceView)
             player?.release()
         }
         player = null
@@ -1169,7 +1181,7 @@ private class TvComposeViewHost(
         )
     }
 
-    private fun makeActionButton(label: String, onClick: () -> Unit): TextView = TextView(context).apply {
+    private fun makeActionButton(label: String, onClick: () -> Unit): TextView = TvActionComposeViewButton(context).apply {
         text = label
         setTextColor(Color.WHITE)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
@@ -1181,6 +1193,12 @@ private class TvComposeViewHost(
         isClickable = true
         setOnClickListener { onClick() }
     }
+
+    /** 类名含 ComposeView，确保宿主 PluginFocusHostLayout 放行上下左右键给 ListView 自身滚动选台。 */
+    private class TvChannelComposeViewList(context: Context) : ListView(context)
+
+    /** 类名含 ComposeView，确保抽屉顶部操作按钮支持遥控器左右与向下进入频道列表。 */
+    private class TvActionComposeViewButton(context: Context) : TextView(context)
 
     private inner class ChannelListAdapter : BaseAdapter() {
         override fun getCount(): Int = visibleChannels.size
@@ -1195,6 +1213,7 @@ private class TvComposeViewHost(
             val row = (convertView as? LinearLayout) ?: LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
                 setPadding(dp(14), dp(12), dp(14), dp(12))
                 background = StateListDrawable().apply {
                     addState(
@@ -1242,6 +1261,9 @@ private class TvComposeViewHost(
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                     setPadding(dp(8), dp(4), dp(8), dp(4))
                     background = roundRect(0xFF22304C.toInt(), dp(8).toFloat())
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    isClickable = false
                 }
                 addView(tvNum)
                 addView(midCol, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
@@ -1265,7 +1287,6 @@ private class TvComposeViewHost(
             row.findViewWithTag<TextView>("startup").apply {
                 text = if (isStartup) "默认起播" else "设起播"
                 alpha = if (isStartup) 1.0f else 0.65f
-                setOnClickListener { markAsStartupChannel(ch) }
             }
             return row
         }

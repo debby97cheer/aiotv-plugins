@@ -190,13 +190,13 @@
                         "name":  "电视直播 (GrandmaTV)",
                         "tabLabel":  "电视",
                         "category":  "直播",
-                        "version":  "1.0.0",
+                        "version":  "1.0.1",
                         "author":  "AioTV Official",
-                        "description":  "极简大字央视/卫视直播（GrandmaTV 插件版）：进页自动隐藏导航栏全屏秒播、咪咕多路兜底防缓冲、上下键换台与退出恢复顶栏",
-                        "apkFile":  "aiotv-plugin-tv-v1.0.0.apk",
-                        "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-tv-v1.0.0.apk",
-                        "sizeBytes":  741062,
-                        "sha256":  "99840faf4c4f66a1b7d50e61fc57739c065677abd5d05cf63444ebcf892da61f",
+                        "description":  "极简大字央视/卫视直播（GrandmaTV 插件版）：持锁自动隐藏顶栏、SurfaceView硬件直出秒切、频道抽屉遥控器上下选台与退出恢复导航栏",
+                        "apkFile":  "aiotv-plugin-tv-v1.0.1.apk",
+                        "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-tv-v1.0.1.apk",
+                        "sizeBytes":  741163,
+                        "sha256":  "1958559dacf92908c51c9bf537c375bb52da71627fb149c0d231df0c35a20625",
                         "minApiVersion":  1
                     }
                 ]
