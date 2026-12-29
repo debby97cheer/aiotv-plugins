@@ -24,6 +24,7 @@ import com.aiotvlauncher.plugin.sdk.AioFeaturePlugin
 import com.aiotvlauncher.plugin.sdk.AioHostContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -39,7 +40,7 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
 
     override val id: String = "official.wallpaper"
     override val tabLabel: String = "壁纸"
-    override val version: String = "1.3.1"
+    override val version: String = "1.3.2"
     override val author: String = "AioTV Official"
     override val description: String = "国内直连4K(10大分类)、必应4K历史、Wallhaven、Pixiv与动态视频壁纸，内置DoH防污染、长按收藏★与一键设动态桌面"
 
@@ -477,7 +478,12 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
             }
         }
 
+        val thumbJobs = mutableListOf<Job>()
+
         fun renderGrid(items: List<WallpaperItem>) {
+            // 翻页/切换分类时立即取消上一页未完成的缩略图下载，防止占满并发队列拖慢当前页
+            thumbJobs.forEach { it.cancel() }
+            thumbJobs.clear()
             gridContainer.removeAllViews()
             if (items.isEmpty()) {
                 gridContainer.addView(
@@ -660,15 +666,14 @@ class WallpaperFeaturePlugin : AioFeaturePlugin {
                     if (cached != null && !cached.isRecycled) {
                         iv.setImageBitmap(cached)
                     } else {
-                        uiScope.launch {
+                        val targetSide = if (host.isLowEndDevice) 360 else 480
+                        thumbJobs += uiScope.launch {
                             val bmp = withContext(Dispatchers.IO) {
                                 runCatching {
-                                    val bytes = WallpaperRepository.fetchBytes(item.thumbUrl, item.referer)
-                                    WallpaperRepository.decodeScaledBitmap(bytes, if (host.isLowEndDevice) 420 else 640)
+                                    WallpaperRepository.loadThumbnailBitmap(context, item.thumbUrl, item.referer, targetSide)
                                 }.getOrNull()
                             }
-                            if (bmp != null) {
-                                WallpaperRepository.thumbCache.put(item.thumbUrl, bmp)
+                            if (bmp != null && !bmp.isRecycled) {
                                 iv.setImageBitmap(bmp)
                             }
                         }

@@ -76,7 +76,7 @@ class GrandmaTvFeaturePlugin : AioFeaturePlugin {
 
     override val id: String = "official.tv"
     override val tabLabel: String = "电视"
-    override val version: String = "1.0.2"
+    override val version: String = "1.0.3"
     override val author: String = "AioTV Official"
     override val description: String =
         "极简大字央视/卫视直播（GrandmaTV 插件版）：进页自动隐藏导航栏全屏秒播、咪咕多路兜底防缓冲、上下键换台与退出恢复顶栏"
@@ -122,6 +122,12 @@ class GrandmaTvFeaturePlugin : AioFeaturePlugin {
                 }
             }
         }
+
+        internal fun isHostTopBarVisible(): Boolean = runCatching {
+            val cls = Class.forName("com.aiotvlauncher.ui.shell.ShellChrome")
+            val inst = cls.getField("INSTANCE").get(null)
+            cls.getMethod("getTopBarVisible").invoke(inst) as? Boolean ?: false
+        }.getOrDefault(false)
     }
 }
 
@@ -918,12 +924,17 @@ private class TvComposeViewHost(
     }
 
     private fun showDrawer() {
+        // 打开抽屉时强制持锁隐藏顶栏，避免导航栏与抽屉顶行重叠；若顶栏仍可见则自动下移 76dp 避让
+        GrandmaTvFeaturePlugin.setHostTopBarHiddenHold(true)
+        val topPad = if (GrandmaTvFeaturePlugin.isHostTopBarVisible()) dp(76) else dp(22)
+        drawerPanel.setPadding(dp(18), topPad, dp(18), dp(18))
         refreshSettingButtons()
         drawerPanel.visibility = View.VISIBLE
         channelAdapter.notifyDataSetChanged()
         if (currentIndex in visibleChannels.indices) {
             lvChannels.setSelection(currentIndex)
         }
+        lvChannels.requestFocusFromTouch()
         lvChannels.requestFocus()
     }
 

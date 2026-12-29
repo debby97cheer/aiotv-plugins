@@ -15,6 +15,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -161,19 +163,57 @@ internal object WallpaperRepository {
     private const val PREF_FAVS = "wallpaper_favorites_v1"
     private const val PREF_DOWNLOADS = "wallpaper_downloads_v1"
 
-    /** 优先复用宿主 TlsCompat.builder()（自动跟随 App 设置的代理与 TLS 兼容），失败回退标准 OkHttpClient。 */
+    /** 优先复用宿主 TlsCompat.builder()（自动跟随 App 设置的代理与 TLS 兼容），并拉高单域名并发与连接复用池，解决 16 宫格排队慢的问题。 */
     val http: OkHttpClient by lazy {
         val builder = runCatching {
             val cls = Class.forName("com.aiotvlauncher.data.net.TlsCompat")
             val inst = cls.getField("INSTANCE").get(null)
             cls.getMethod("builder").invoke(inst) as? OkHttpClient.Builder
         }.getOrNull() ?: OkHttpClient.Builder()
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 16
+        }
         builder
             .dns(DohCompatDns)
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(35, TimeUnit.SECONDS)
+            .dispatcher(dispatcher)
+            .connectionPool(ConnectionPool(20, 5, TimeUnit.MINUTES))
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
+    }
+
+    /** 磁盘缩略图缓存（最多保留约 120 张压缩图，切换 Tab / 翻回旧页直接 0ms 读盘秒显）。 */
+    fun loadThumbnailBitmap(context: Context, url: String, referer: String?, maxSide: Int): Bitmap? {
+        thumbCache.get(url)?.takeIf { !it.isRecycled }?.let { return it }
+        val cacheDir = File(context.cacheDir, "wallpaper_thumbs").apply { mkdirs() }
+        val diskFile = File(cacheDir, "${url.hashCode().toUInt().toString(16)}_${maxSide}.jpg")
+        if (diskFile.isFile && diskFile.length() > 512L) {
+            val fromDisk = runCatching {
+                BitmapFactory.decodeFile(
+                    diskFile.absolutePath,
+                    BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 },
+                )
+            }.getOrNull()
+            if (fromDisk != null) {
+                thumbCache.put(url, fromDisk)
+                return fromDisk
+            }
+        }
+        val bytes = fetchBytes(url, referer)
+        val bmp = decodeScaledBitmap(bytes, maxSide) ?: return null
+        thumbCache.put(url, bmp)
+        runCatching {
+            diskFile.outputStream().use { out ->
+                bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+            }
+            val files = cacheDir.listFiles()
+            if (files != null && files.size > 140) {
+                files.sortedBy { it.lastModified() }.take(files.size - 110).forEach { runCatching { it.delete() } }
+            }
+        }
+        return bmp
     }
 
     /** 各平台专属细分分类 */
@@ -419,7 +459,10 @@ internal object WallpaperRepository {
             val id = o.optString("id").ifBlank { "${cid}_${start}_$i" }
             val full = o.optString("url").trim()
             if (full.isBlank()) continue
-            val thumb = o.optString("url_thumb").ifBlank { o.optString("url_mid").ifBlank { full } }
+            val thumb = o.optString("img_1024_768")
+                .ifBlank { o.optString("url_thumb") }
+                .ifBlank { o.optString("url_mid") }
+                .ifBlank { full }
             val res = o.optString("resolution").split("x", "X", "×")
             val w = res.getOrNull(0)?.trim()?.toIntOrNull() ?: 1920
             val h = res.getOrNull(1)?.trim()?.toIntOrNull() ?: 1080
