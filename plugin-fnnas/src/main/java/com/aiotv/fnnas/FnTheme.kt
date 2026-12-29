@@ -3,6 +3,7 @@ package com.aiotv.fnnas
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
@@ -14,9 +15,9 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * 飞牛 fnOS 双主题配色引擎：
- * - LIGHT：飞牛经典蓝白主题（清透冰蓝白渐变底 + 纯白圆角卡片 + 飞牛科技蓝 #1677FF）
- * - DARK ：飞牛蓝黑夜间模式（半透明深邃午夜蓝黑，透出宿主壁纸 + 冰蓝聚焦发光边）
+ * 飞牛 fnOS 双主题沉浸式视觉引擎（v1.1.0）：
+ * - DARK ：根背景完全透明，透出宿主全局壁纸 + 半透明蓝黑毛玻璃卡片 + 冰蓝发光边；
+ * - LIGHT：顶部完全透明渐变至轻透淡冰蓝，消除顶栏割裂线 + 高透纯白蓝边卡片 + 飞牛科技蓝 #1677FF。
  */
 data class FnPalette(
     val isDark: Boolean,
@@ -42,53 +43,57 @@ data class FnPalette(
 object FnTheme {
     val LIGHT = FnPalette(
         isDark = false,
-        bgTop = 0xE6EAF3FF.toInt(),
-        bgBottom = 0xF2F7FAFF.toInt(),
-        cardBg = 0xF5FFFFFF.toInt(),
-        cardAltBg = 0xFFEAF2FF.toInt(),
-        cardFocusBg = 0xFFD9EBFF.toInt(),
-        primaryBg = 0xFF1677FF.toInt(),
+        bgTop = 0x00DCEBFF,           // 顶部完全透明，与宿主顶栏零断层沉浸
+        bgBottom = 0x4DDCEBFF,        // 底部轻透冰蓝薄雾，保留飞牛蓝白质感
+        cardBg = 0xE6F8FBFF.toInt(),  // 高透冰白卡片
+        cardAltBg = 0xD9E8F2FF.toInt(),
+        cardFocusBg = 0xF5D2E6FF.toInt(),
+        primaryBg = 0xEE1677FF.toInt(),
         primaryFocusBg = 0xFF0958D9.toInt(),
         accent = 0xFF1677FF.toInt(),
         accentSoft = 0xFF3B82F6.toInt(),
-        borderIdle = 0xFFD0E1F9.toInt(),
+        borderIdle = 0x99A5C8F5.toInt(),
         borderFocus = 0xFF1677FF.toInt(),
         textPrimary = 0xFF0F172A.toInt(),
-        textSecondary = 0xFF475569.toInt(),
+        textSecondary = 0xFF334155.toInt(),
         textOnPrimary = 0xFFFFFFFF.toInt(),
-        badgeBg = 0xFFE0EEFF.toInt(),
-        overlayScrim = 0x990A1428.toInt(),
-        dialogBg = 0xFAFFFFFF.toInt(),
+        badgeBg = 0xDDE0EEFF.toInt(),
+        overlayScrim = 0xB8081224.toInt(),
+        dialogBg = 0xF7FFFFFF.toInt(),
     )
 
     val DARK = FnPalette(
         isDark = true,
-        bgTop = 0x88070D1A.toInt(),
-        bgBottom = 0xCC0A1324.toInt(),
-        cardBg = 0xA80F1A2E.toInt(),
-        cardAltBg = 0xC215243E.toInt(),
-        cardFocusBg = 0xE61B3A6B.toInt(),
+        bgTop = Color.TRANSPARENT,    // 夜间模式全透明，100% 与宿主壁纸和顶栏融合
+        bgBottom = Color.TRANSPARENT,
+        cardBg = 0x990D182C.toInt(),
+        cardAltBg = 0xB814233D.toInt(),
+        cardFocusBg = 0xE61B3B6F.toInt(),
         primaryBg = 0xDD1677FF.toInt(),
         primaryFocusBg = 0xFF38A3FF.toInt(),
-        accent = 0xFF40A9FF.toInt(),
-        accentSoft = 0xFF69C0FF.toInt(),
-        borderIdle = 0x553B5A87.toInt(),
-        borderFocus = 0xFF40A9FF.toInt(),
+        accent = 0xFF4FB3FF.toInt(),
+        accentSoft = 0xFF7CC8FF.toInt(),
+        borderIdle = 0x55446594.toInt(),
+        borderFocus = 0xFF4FB3FF.toInt(),
         textPrimary = 0xFFF8FAFC.toInt(),
-        textSecondary = 0xFFA5B8D4.toInt(),
+        textSecondary = 0xFFB0C4DE.toInt(),
         textOnPrimary = 0xFFFFFFFF.toInt(),
-        badgeBg = 0x441677FF.toInt(),
+        badgeBg = 0x551677FF.toInt(),
         overlayScrim = 0xCC040812.toInt(),
-        dialogBg = 0xF20E1729.toInt(),
+        dialogBg = 0xF20D1628.toInt(),
     )
 
     fun dp(context: Context, value: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), context.resources.displayMetrics).toInt()
 
-    fun rootBackground(p: FnPalette): Drawable = GradientDrawable(
-        GradientDrawable.Orientation.TOP_BOTTOM,
-        intArrayOf(p.bgTop, p.bgBottom),
-    )
+    fun rootBackground(p: FnPalette): Drawable = if (p.isDark) {
+        ColorDrawable(Color.TRANSPARENT)
+    } else {
+        GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(p.bgTop, p.bgBottom),
+        )
+    }
 
     fun rounded(
         context: Context,

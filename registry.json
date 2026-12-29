@@ -1,7 +1,7 @@
 {
     "schemaVersion":  1,
     "repository":  "https://github.com/debby97cheer/aiotv-plugins",
-    "updatedAt":  "2026-12-29T18:52:28+08:00",
+    "updatedAt":  "2026-12-29T22:41:30+08:00",
     "plugins":  [
                     {
                         "id":  "official.store",
@@ -200,20 +200,6 @@
                         "minApiVersion":  1
                     },
                     {
-                        "id":  "com.aiotv.fnnas",
-                        "name":  "飞牛 NAS (fnOS)",
-                        "tabLabel":  "飞牛",
-                        "category":  "影音",
-                        "version":  "1.0.0",
-                        "author":  "Community",
-                        "description":  "飞牛 fnOS 私有云大屏客户端：自动扫描局域网飞牛设备、直连飞牛影视/相册/本地文件，支持蓝白日间与蓝黑夜间双主题",
-                        "apkFile":  "aiotv-plugin-fnnas-v1.0.0.apk",
-                        "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-fnnas-v1.0.0.apk",
-                        "sizeBytes":  724286,
-                        "sha256":  "eebc24fd2adb4c5ee01ba6d69af3942ee0601f07e5907e2847976b010cc225ca",
-                        "minApiVersion":  1
-                    },
-                    {
                         "id":  "com.aiotv.boxmanager",
                         "name":  "盒子管家与万能导源",
                         "tabLabel":  "管家",
@@ -225,6 +211,20 @@
                         "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-boxmanager-v1.2.1.apk",
                         "sizeBytes":  789767,
                         "sha256":  "54b6f10f52fb99fbc0ab0bc81ce30048babe005f4631c766579862fa83d65e87",
+                        "minApiVersion":  1
+                    },
+                    {
+                        "id":  "com.aiotv.fnnas",
+                        "name":  "飞牛 NAS (fnOS)",
+                        "tabLabel":  "飞牛",
+                        "category":  "影音",
+                        "version":  "1.1.0",
+                        "author":  "Community",
+                        "description":  "飞牛 fnOS 私有云大屏客户端：Authx签名直连影视/相册/缩略图文件、官方扫码与手机配网、全屏画廊切图轮播、蓝白/蓝黑透明沉浸双主题",
+                        "apkFile":  "aiotv-plugin-fnnas-v1.1.0.apk",
+                        "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-fnnas-v1.1.0.apk",
+                        "sizeBytes":  732300,
+                        "sha256":  "ebd1ff94a75221c5d8699c12a6c21ee3dcf3d5614275f6936255142c7650b481",
                         "minApiVersion":  1
                     }
                 ]

@@ -41,10 +41,10 @@ class FnNasPlugin : AioFeaturePlugin {
 
     override val id: String = "com.aiotv.fnnas"
     override val tabLabel: String = "飞牛"
-    override val version: String = "1.0.0"
+    override val version: String = "1.1.0"
     override val author: String = "Community"
     override val description: String =
-        "飞牛 fnOS 私有云大屏客户端：自动扫描局域网飞牛设备、直连飞牛影视/相册/本地文件，支持蓝白日间与蓝黑夜间双主题"
+        "飞牛 fnOS 私有云大屏客户端：Authx签名直连影视/相册/缩略图文件、官方扫码与手机配网、全屏画廊切图轮播、蓝白/蓝黑透明沉浸双主题"
 
     private enum class Section(val title: String) {
         MEDIA("飞牛影视"),
@@ -55,6 +55,7 @@ class FnNasPlugin : AioFeaturePlugin {
 
     private var scope: CoroutineScope? = null
     private var slideshowJob: Job? = null
+    private var qrPollJob: Job? = null
     private var configServer: FnConfigServer? = null
 
     private var appContext: Context? = null
@@ -167,6 +168,8 @@ class FnNasPlugin : AioFeaturePlugin {
         setHostTopBarHidden(false)
         slideshowJob?.cancel()
         slideshowJob = null
+        qrPollJob?.cancel()
+        qrPollJob = null
         scope?.cancel()
         scope = null
         configServer?.stop()
@@ -646,9 +649,42 @@ class FnNasPlugin : AioFeaturePlugin {
         galleryHeaders = headers
         galleryPlaying = false
         slideshowJob?.cancel()
+        setHostTopBarHidden(true)
 
         ov.removeAllViews()
-        val holder = FrameLayout(ctx).apply {
+
+        lateinit var showAtFn: (Int) -> Unit
+        lateinit var toggleSlideFn: () -> Unit
+
+        // 自定义 FrameLayout 覆写 dispatchKeyEvent，直接硬拦截遥控器左右切图与 OK 轮播，避免被宿主焦点容器抢走
+        val holder = object : FrameLayout(ctx) {
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    when (event.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            showAtFn(galleryIndex + 1)
+                            return true
+                        }
+                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            showAtFn(galleryIndex - 1)
+                            return true
+                        }
+                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                            // 若焦点在底部显式按钮上交给按钮点击；否则直接切换幻灯片轮播
+                            if (findFocus() == this) {
+                                toggleSlideFn()
+                                return true
+                            }
+                        }
+                        KeyEvent.KEYCODE_BACK -> {
+                            closeOverlay()
+                            return true
+                        }
+                    }
+                }
+                return super.dispatchKeyEvent(event)
+            }
+        }.apply {
             setBackgroundColor(0xF5050A14.toInt())
             isFocusable = true
             isFocusableInTouchMode = true
@@ -657,6 +693,7 @@ class FnNasPlugin : AioFeaturePlugin {
                 FrameLayout.LayoutParams.MATCH_PARENT,
             )
         }
+
         val iv = ImageView(ctx).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             layoutParams = FrameLayout.LayoutParams(
@@ -664,61 +701,81 @@ class FnNasPlugin : AioFeaturePlugin {
                 FrameLayout.LayoutParams.MATCH_PARENT,
             )
         }
-        val caption = TextView(ctx).apply {
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setBackgroundColor(0x99000000.toInt())
-            val p = FnTheme.dp(ctx, 12)
-            setPadding(p, p / 2, p, p / 2)
-            gravity = Gravity.CENTER
+        holder.addView(iv)
+
+        // 底部悬浮控制条（同时支持遥控器左右键直接切图 + 按钮点击）
+        val bottomBar = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xAA040812.toInt())
+            val p = FnTheme.dp(ctx, 10)
+            setPadding(p, p, p, p)
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM,
             )
         }
-        holder.addView(iv)
-        holder.addView(caption)
 
-        fun showAt(idx: Int) {
+        val caption = TextView(ctx).apply {
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, FnTheme.dp(ctx, 8))
+        }
+        bottomBar.addView(caption)
+
+        val ctrlRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        val btnPrev = FnTheme.makePillButton(ctx, FnTheme.DARK, "← 上一张") { showAtFn(galleryIndex - 1) }
+        val btnSlide = FnTheme.makePillButton(ctx, FnTheme.DARK, "开启幻灯片轮播", active = true) { toggleSlideFn() }.apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { marginStart = FnTheme.dp(ctx, 12); marginEnd = FnTheme.dp(ctx, 12) }
+        }
+        val btnNext = FnTheme.makePillButton(ctx, FnTheme.DARK, "下一张 →") { showAtFn(galleryIndex + 1) }
+        val btnExit = FnTheme.makePillButton(ctx, FnTheme.DARK, "退出画廊") { closeOverlay() }.apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { marginStart = FnTheme.dp(ctx, 12) }
+        }
+        ctrlRow.addView(btnPrev)
+        ctrlRow.addView(btnSlide)
+        ctrlRow.addView(btnNext)
+        ctrlRow.addView(btnExit)
+        bottomBar.addView(ctrlRow)
+        holder.addView(bottomBar)
+
+        showAtFn = { idx ->
             galleryIndex = ((idx % galleryPhotos.size) + galleryPhotos.size) % galleryPhotos.size
             val cur = galleryPhotos[galleryIndex]
-            val modeTip = if (galleryPlaying) "轮播中(OK暂停)" else "OK开启轮播"
-            caption.text = "${cur.name}   (${galleryIndex + 1}/${galleryPhotos.size})   |   ←/→ 切图 · $modeTip · 返回退出"
+            val modeTip = if (galleryPlaying) "轮播中 (4秒/张)" else "按 ←/→ 切图 · 点击轮播"
+            caption.text = "${cur.name}   (${galleryIndex + 1}/${galleryPhotos.size})   |   $modeTip"
+            btnSlide.text = if (galleryPlaying) "暂停轮播" else "开启幻灯片轮播"
             scope?.launch {
-                val bmp = FnApiClient.loadBitmap(cur.fullUrl, galleryHeaders, maxDim = 1440)
+                val bmp = FnApiClient.loadBitmap(cur.fullUrl, galleryHeaders, maxDim = 1600)
                 if (bmp != null) iv.setImageBitmap(bmp)
             }
         }
 
-        holder.setOnKeyListener { _, keyCode, event ->
-            if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
-            when (keyCode) {
-                KeyEvent.KEYCODE_DPAD_RIGHT -> { showAt(galleryIndex + 1); true }
-                KeyEvent.KEYCODE_DPAD_LEFT -> { showAt(galleryIndex - 1); true }
-                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                    galleryPlaying = !galleryPlaying
-                    slideshowJob?.cancel()
-                    if (galleryPlaying) {
-                        slideshowJob = scope?.launch {
-                            while (isActive && galleryPlaying) {
-                                delay(4000)
-                                showAt(galleryIndex + 1)
-                            }
-                        }
+        toggleSlideFn = {
+            galleryPlaying = !galleryPlaying
+            slideshowJob?.cancel()
+            if (galleryPlaying) {
+                slideshowJob = scope?.launch {
+                    while (isActive && galleryPlaying) {
+                        delay(4000)
+                        showAtFn(galleryIndex + 1)
                     }
-                    showAt(galleryIndex)
-                    true
                 }
-                else -> false
             }
+            showAtFn(galleryIndex)
         }
-        holder.setOnClickListener { showAt(galleryIndex + 1) }
 
+        holder.setOnClickListener { showAtFn(galleryIndex + 1) }
         ov.addView(holder)
         ov.visibility = View.VISIBLE
-        holder.requestFocus()
-        showAt(galleryIndex)
+        btnSlide.requestFocus()
+        showAtFn(galleryIndex)
     }
 
     // ──────────────────────── 3. 飞牛本地文件页（WebDAV） ────────────────────────
@@ -843,7 +900,25 @@ class FnNasPlugin : AioFeaturePlugin {
             topRow.addView(FnTheme.makeSub(ctx, palette, FnApiClient.formatBytes(entry.sizeBytes), 11f))
         }
         card.addView(topRow)
-        card.addView(FnTheme.makeTitle(ctx, palette, entry.name, 14f).apply {
+
+        // 图片文件直接展示缩略图预览
+        if (entry.isImage) {
+            val thumb = ImageView(ctx).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = FnTheme.rounded(ctx, palette.cardAltBg, 8)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    FnTheme.dp(ctx, 110),
+                ).apply { topMargin = FnTheme.dp(ctx, 8) }
+            }
+            card.addView(thumb)
+            scope?.launch {
+                val bmp = FnApiClient.loadBitmap(entry.fullUrl, FnApiClient.webDavAuthHeaders(account), maxDim = 260)
+                if (bmp != null) thumb.setImageBitmap(bmp)
+            }
+        }
+
+        card.addView(FnTheme.makeTitle(ctx, palette, entry.name, 13.5f).apply {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             setPadding(0, FnTheme.dp(ctx, 8), 0, 0)
@@ -896,14 +971,28 @@ class FnNasPlugin : AioFeaturePlugin {
         actRow.addView(FnTheme.makePillButton(ctx, palette, if (isScanningLan) "扫描中..." else "扫描局域网飞牛", active = true) {
             triggerLanScan(ctx)
         }.apply { nextFocusUpId = navUpId })
-        actRow.addView(FnTheme.makePillButton(ctx, palette, "手动输入登录") {
+        actRow.addView(FnTheme.makePillButton(ctx, palette, "官方App扫码登录") {
+            val targetHost = account.hostUrl.ifBlank { discoveredDevices.firstOrNull()?.baseUrl.orEmpty() }
+            if (targetHost.isBlank()) {
+                hostRef?.showToast("请先扫描发现飞牛设备，或在手动登录中填写主机地址")
+            } else {
+                openOfficialQrLoginDialog(ctx, targetHost)
+            }
+        }.apply {
+            nextFocusUpId = navUpId
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { marginStart = FnTheme.dp(ctx, 8) }
+        })
+        actRow.addView(FnTheme.makePillButton(ctx, palette, "账号密码登录") {
             showManualLoginDialog(ctx, account.hostUrl, account.effectiveWebDavUrl())
         }.apply {
             nextFocusUpId = navUpId
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { marginStart = FnTheme.dp(ctx, 10) }
+            ).apply { marginStart = FnTheme.dp(ctx, 8) }
         })
         if (account.isConfigured) {
             actRow.addView(FnTheme.makePillButton(ctx, palette, "退出登录") {
@@ -1141,9 +1230,57 @@ class FnNasPlugin : AioFeaturePlugin {
         inner.getChildAt(0)?.requestFocus()
     }
 
+    private fun openOfficialQrLoginDialog(ctx: Context, hostUrl: String) {
+        qrPollJob?.cancel()
+        showOverlayDialog(ctx, "飞牛官方 App 扫码登录（$hostUrl）") { box ->
+            val tipTv = FnTheme.makeSub(ctx, palette, "正在向飞牛 NAS 请求官方扫码登录凭证...", 13f).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, 0, 0, FnTheme.dp(ctx, 10))
+            }
+            val qrIv = ImageView(ctx).apply {
+                val s = FnTheme.dp(ctx, 210)
+                layoutParams = LinearLayout.LayoutParams(s, s).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    bottomMargin = FnTheme.dp(ctx, 10)
+                }
+            }
+            box.addView(tipTv)
+            box.addView(qrIv)
+
+            qrPollJob = scope?.launch {
+                val reqRes = FnApiClient.requestOfficialQrLogin(hostUrl)
+                reqRes.onFailure { err ->
+                    tipTv.text = err.message ?: "无法获取官方扫码二维码"
+                }.onSuccess { session ->
+                    qrIv.setImageBitmap(FnQrGenerator.generate(session.qrContent, FnTheme.dp(ctx, 210)))
+                    if (session.isOAuthWeb) {
+                        tipTv.text = "请使用手机扫码完成飞牛官方授权；若仅需局域网直连，推荐使用右侧「手机扫码极速登录」。"
+                    } else {
+                        tipTv.text = "请打开手机「飞牛」官方 App 扫描上方二维码并在手机上确认登录..."
+                        repeat(60) {
+                            delay(2500)
+                            val pollRes = FnApiClient.pollOfficialQrLogin(hostUrl, session).getOrNull()
+                            if (pollRes != null) {
+                                account = pollRes
+                                hostRef?.putPreference("fn_account", pollRes.toJson())
+                                closeOverlay()
+                                hostRef?.showToast("飞牛官方扫码登录成功！")
+                                switchSection(Section.MEDIA)
+                                return@launch
+                            }
+                        }
+                        tipTv.text = "二维码已超时，请关闭后重新发起扫码。"
+                    }
+                }
+            }
+        }
+    }
+
     private fun closeOverlay() {
         slideshowJob?.cancel()
+        qrPollJob?.cancel()
         galleryPlaying = false
+        setHostTopBarHidden(false)
         overlayContainer?.apply {
             removeAllViews()
             visibility = View.GONE

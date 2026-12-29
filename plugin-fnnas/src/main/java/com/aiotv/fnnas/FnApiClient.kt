@@ -15,6 +15,7 @@ import org.json.JSONObject
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.Locale
@@ -22,6 +23,7 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
+import kotlin.random.Random
 
 data class FnAccountConfig(
     val hostUrl: String = "",
@@ -31,7 +33,7 @@ data class FnAccountConfig(
     val token: String = "",
     val cookie: String = "",
 ) {
-    val isConfigured: Boolean get() = hostUrl.isNotBlank() && username.isNotBlank()
+    val isConfigured: Boolean get() = hostUrl.isNotBlank() && (username.isNotBlank() || token.isNotBlank())
 
     fun effectiveWebDavUrl(): String {
         if (webDavUrl.isNotBlank()) return webDavUrl.trimEnd('/')
@@ -67,13 +69,20 @@ data class FnAccountConfig(
     }
 }
 
+data class FnQrLoginSession(
+    val qrKey: String,
+    val qrContent: String,
+    val pollEndpoint: String,
+    val isOAuthWeb: Boolean = false,
+)
+
 data class FnMediaLib(val guid: String, val name: String, val category: String)
 
 data class FnMediaItem(
     val guid: String,
     val title: String,
     val subtitle: String,
-    val type: String, // Movie / TV / Episode
+    val type: String,
     val posterUrl: String,
     val backdropUrl: String,
     val rating: String,
@@ -123,9 +132,17 @@ data class FnFileEntry(
 }
 
 /**
- * 飞牛 fnOS 统一网络客户端：飞牛影视（/v/api/v1）+ 飞牛相册（/p/api/v1 + WebDAV兜底）+ 飞牛文件（WebDAV）。
+ * 飞牛 fnOS 统一网络客户端（v1.1.0）：
+ * - 完整实现飞牛官方 Authx 动态签名算法（NDzZTVxnRKP8Z0jXg1VAMonaG8akvh / 16CCEB3D-...）；
+ * - 支持账号密码登录 + 官方 App 扫码登录探测与轮询；
+ * - 飞牛影视（/v/api/v1/mdb/list + POST /v/api/v1/item/list + /v/api/v1/play/info）；
+ * - 飞牛相册（原生 /p/api/v1/ + WebDAV 2 层图片目录自动发现兜底）；
+ * - 飞牛文件（WebDAV PROPFIND + 带鉴权缩略图缓存）。
  */
 object FnApiClient {
+
+    private const val FN_API_KEY = "NDzZTVxnRKP8Z0jXg1VAMonaG8akvh"
+    private const val FN_API_SECRET = "16CCEB3D-AB42-077D-36A1-F355324E4237"
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val xmlMediaType = "application/xml; charset=utf-8".toMediaType()
@@ -152,7 +169,7 @@ object FnApiClient {
 
     fun ensureImageCache(isLowEnd: Boolean) {
         if (imgCache != null) return
-        val maxKb = if (isLowEnd) 8 * 1024 else 24 * 1024
+        val maxKb = if (isLowEnd) 8 * 1024 else 28 * 1024
         imgCache = object : LruCache<String, Bitmap>(maxKb) {
             override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
         }
@@ -162,22 +179,45 @@ object FnApiClient {
         imgCache?.evictAll()
     }
 
+    private fun md5Hex(text: String): String {
+        val d = MessageDigest.getInstance("MD5").digest(text.toByteArray(Charsets.UTF_8))
+        return d.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun randomNonce(): String = Random.nextInt(100_000, 1_000_000).toString()
+
+    /**
+     * 飞牛影视官方 Authx 签名算法（与 fntv-electron/request.ts 100% 一致）。
+     */
+    private fun genFnAuthx(urlPath: String, bodyJson: String = ""): String {
+        val nonce = randomNonce()
+        val ts = System.currentTimeMillis()
+        val bodyMd5 = md5Hex(bodyJson)
+        val signStr = "${FN_API_KEY}_${urlPath}_${nonce}_${ts}_${bodyMd5}_${FN_API_SECRET}"
+        return "nonce=$nonce&timestamp=$ts&sign=${md5Hex(signStr)}"
+    }
+
+    private fun signedHeaders(cfg: FnAccountConfig, urlPath: String, bodyJson: String = ""): Map<String, String> {
+        val map = LinkedHashMap<String, String>()
+        map["User-Agent"] = "Mozilla/5.0 (Linux; Android TV) AioTV-FnNAS/1.1"
+        map["Content-Type"] = "application/json"
+        map["Authx"] = genFnAuthx(urlPath, bodyJson)
+        if (cfg.token.isNotBlank()) map["Authorization"] = cfg.token
+        if (cfg.cookie.isNotBlank()) map["Cookie"] = cfg.cookie
+        return map
+    }
+
     fun authHeaders(cfg: FnAccountConfig): Map<String, String> {
         val map = LinkedHashMap<String, String>()
-        map["User-Agent"] = "AioTV-FnNAS/1.0"
-        if (cfg.token.isNotBlank()) {
-            map["Authorization"] = cfg.token
-            map["Authx"] = cfg.token
-        }
-        if (cfg.cookie.isNotBlank()) {
-            map["Cookie"] = cfg.cookie
-        }
+        map["User-Agent"] = "Mozilla/5.0 (Linux; Android TV) AioTV-FnNAS/1.1"
+        if (cfg.token.isNotBlank()) map["Authorization"] = cfg.token
+        if (cfg.cookie.isNotBlank()) map["Cookie"] = cfg.cookie
         return map
     }
 
     fun webDavAuthHeaders(cfg: FnAccountConfig): Map<String, String> {
         val map = LinkedHashMap<String, String>()
-        map["User-Agent"] = "AioTV-FnNAS/1.0"
+        map["User-Agent"] = "AioTV-FnNAS/1.1"
         if (cfg.username.isNotBlank()) {
             val raw = "${cfg.username}:${cfg.password}"
             val b64 = Base64.encodeToString(raw.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
@@ -186,7 +226,41 @@ object FnApiClient {
         return map
     }
 
-    // ──────────────────────── 1. 登录鉴权 ────────────────────────
+    private fun fnGet(cfg: FnAccountConfig, path: String): JSONObject {
+        val base = normalizeBaseUrl(cfg.hostUrl)
+        val rb = Request.Builder().url("$base$path").get()
+        signedHeaders(cfg, path, "").forEach { (k, v) -> rb.header(k, v) }
+        client.newCall(rb.build()).execute().use { resp ->
+            val raw = resp.body.string()
+            if (!resp.isSuccessful) error("HTTP ${resp.code}")
+            val j = JSONObject(raw)
+            val code = j.optInt("code", 0)
+            if (code != 0) error(j.optString("msg").ifBlank { "接口错误 code=$code" })
+            return j
+        }
+    }
+
+    private fun fnPost(cfg: FnAccountConfig, path: String, payloadObj: JSONObject = JSONObject()): Pair<JSONObject, String> {
+        val base = normalizeBaseUrl(cfg.hostUrl)
+        if (!payloadObj.has("nonce")) payloadObj.put("nonce", randomNonce())
+        val bodyStr = payloadObj.toString()
+        val rb = Request.Builder().url("$base$path").post(bodyStr.toRequestBody(jsonMediaType))
+        signedHeaders(cfg, path, bodyStr).forEach { (k, v) -> rb.header(k, v) }
+        client.newCall(rb.build()).execute().use { resp ->
+            val raw = resp.body.string()
+            val cookies = resp.headers("Set-Cookie")
+                .map { it.substringBefore(';').trim() }
+                .filter { it.isNotBlank() }
+                .joinToString("; ")
+            if (!resp.isSuccessful) error("HTTP ${resp.code}")
+            val j = JSONObject(raw)
+            val code = j.optInt("code", 0)
+            if (code != 0) error(j.optString("msg").ifBlank { "接口错误 code=$code" })
+            return j to cookies
+        }
+    }
+
+    // ──────────────────────── 1. 登录鉴权（账号密码 + 官方 App 扫码） ────────────────────────
     suspend fun login(cfg: FnAccountConfig): Result<FnAccountConfig> = withContext(Dispatchers.IO) {
         runCatching {
             val base = normalizeBaseUrl(cfg.hostUrl)
@@ -195,97 +269,137 @@ object FnApiClient {
                 put("app_name", "trimemedia-web")
                 put("username", cfg.username)
                 put("password", cfg.password)
-            }.toString()
-
-            val endpoints = listOf("$base/v/api/v1/login", "$base/api/v1/login")
+            }
             var token = cfg.token
             var cookie = cfg.cookie
             var mediaOk = false
             var lastErr = ""
 
-            for (ep in endpoints) {
-                val req = Request.Builder()
-                    .url(ep)
-                    .post(payload.toRequestBody(jsonMediaType))
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android TV) AioTV-FnNAS/1.0")
-                    .header("Content-Type", "application/json")
-                    .build()
-                runCatching {
-                    client.newCall(req).execute().use { resp ->
-                        val body = resp.body.string()
-                        val setCookies = resp.headers("Set-Cookie")
-                            .map { it.substringBefore(';').trim() }
-                            .filter { it.isNotBlank() }
-                        if (setCookies.isNotEmpty()) cookie = setCookies.joinToString("; ")
-                        val j = runCatching { JSONObject(body) }.getOrNull()
-                        val data = j?.optJSONObject("data") ?: j
-                        val t = data?.optString("token").orEmpty()
-                            .ifBlank { data?.optString("access_token").orEmpty() }
-                            .ifBlank { data?.optString("authx").orEmpty() }
-                        if (resp.isSuccessful && (t.isNotBlank() || j?.optInt("code", -1) == 0 || cookie.isNotBlank())) {
-                            if (t.isNotBlank()) token = t
-                            mediaOk = true
-                        } else {
-                            lastErr = j?.optString("msg").orEmpty()
-                                .ifBlank { j?.optString("message").orEmpty() }
-                                .ifBlank { "HTTP ${resp.code}" }
-                        }
-                    }
-                }.onFailure { lastErr = it.message ?: "连接失败" }
-                if (mediaOk) break
-            }
+            runCatching {
+                val (j, setCookie) = fnPost(cfg.copy(hostUrl = base), "/v/api/v1/login", payload)
+                if (setCookie.isNotBlank()) cookie = setCookie
+                val data = j.optJSONObject("data") ?: j
+                val t = data.optString("token").ifBlank { data.optString("access_token") }
+                if (t.isNotBlank()) token = t
+                mediaOk = token.isNotBlank() || cookie.isNotBlank() || j.optInt("code", -1) == 0
+            }.onFailure { lastErr = it.message ?: "登录失败" }
 
             val updated = cfg.copy(hostUrl = base, token = token, cookie = cookie)
             if (mediaOk) return@runCatching updated
 
-            // 若飞牛影视端口未开启或鉴权不同，测试 WebDAV 是否可直连
-            val davTest = listWebDavDir(updated, "/")
-            if (davTest.isSuccess) {
-                return@runCatching updated
-            }
-            error("登录失败：$lastErr（如仅使用文件服务，请确认飞牛已开启 WebDAV）")
+            // 兜底检查 WebDAV
+            if (listWebDavDir(updated, "/").isSuccess) return@runCatching updated
+            error("登录失败：$lastErr")
         }
     }
 
-    // ──────────────────────── 2. 飞牛影视 API ────────────────────────
+    /**
+     * 请求飞牛官方 App 扫码登录二维码（依次探测 TV 扫码端点与 /v/api/v1/sys/config OAuth 入口）。
+     */
+    suspend fun requestOfficialQrLogin(hostUrl: String): Result<FnQrLoginSession> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = normalizeBaseUrl(hostUrl)
+            require(base.isNotBlank()) { "请先选择一台飞牛设备或输入主机地址" }
+            val tmpCfg = FnAccountConfig(hostUrl = base)
+
+            // 1. 尝试官方 TV 扫码登录端点
+            val qrEndpoints = listOf(
+                "/v/api/v1/auth/qrcode/generate" to "/v/api/v1/auth/qrcode/poll",
+                "/v/api/v1/login/qrcode" to "/v/api/v1/login/qrcode/status",
+                "/v/api/v1/user/qrcode" to "/v/api/v1/user/qrcode/poll",
+            )
+            for ((genPath, pollPath) in qrEndpoints) {
+                val session = runCatching {
+                    val (j, _) = fnPost(tmpCfg, genPath, JSONObject().put("app_name", "trimemedia-tv"))
+                    val data = j.optJSONObject("data") ?: j
+                    val key = data.optString("key").ifBlank { data.optString("qrcode_key") }.ifBlank { data.optString("uuid") }
+                    val content = data.optString("url").ifBlank { data.optString("qrcode_url") }.ifBlank { data.optString("qr_content") }.ifBlank { key }
+                    if (content.isNotBlank() && key.isNotBlank()) {
+                        FnQrLoginSession(key, content, pollPath, isOAuthWeb = false)
+                    } else null
+                }.getOrNull()
+                if (session != null) return@runCatching session
+            }
+
+            // 2. 尝试读取 /v/api/v1/sys/config 中的官方 nas_oauth 配置
+            val oauthSession = runCatching {
+                val j = fnGet(tmpCfg, "/v/api/v1/sys/config")
+                val oauth = j.optJSONObject("data")?.optJSONObject("nas_oauth")
+                val oauthUrl = oauth?.optString("url").orEmpty()
+                val appId = oauth?.optString("app_id").orEmpty()
+                if (oauthUrl.isNotBlank()) {
+                    val full = if (oauthUrl.startsWith("http")) oauthUrl else "$base$oauthUrl"
+                    FnQrLoginSession(appId.ifBlank { "oauth" }, full, "", isOAuthWeb = true)
+                } else null
+            }.getOrNull()
+            if (oauthSession != null) return@runCatching oauthSession
+
+            error("当前飞牛版本未开放免密 TV 扫码接口，请使用右侧「手机扫码极速登录」或账号密码登录")
+        }
+    }
+
+    suspend fun pollOfficialQrLogin(hostUrl: String, session: FnQrLoginSession): Result<FnAccountConfig?> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (session.isOAuthWeb || session.pollEndpoint.isBlank()) return@runCatching null
+                val base = normalizeBaseUrl(hostUrl)
+                val tmpCfg = FnAccountConfig(hostUrl = base)
+                val qPath = "${session.pollEndpoint}?key=${URLEncoder.encode(session.qrKey, "UTF-8")}"
+                val j = fnGet(tmpCfg, qPath)
+                val data = j.optJSONObject("data") ?: return@runCatching null
+                val token = data.optString("token").ifBlank { data.optString("access_token") }
+                if (token.isNotBlank()) {
+                    FnAccountConfig(
+                        hostUrl = base,
+                        username = data.optString("username").ifBlank { "飞牛扫码用户" },
+                        token = token,
+                    )
+                } else null
+            }
+        }
+
+    // ──────────────────────── 2. 飞牛影视 API（完整 Authx 签名） ────────────────────────
     suspend fun fetchMediaLibs(cfg: FnAccountConfig): Result<List<FnMediaLib>> = withContext(Dispatchers.IO) {
         runCatching {
-            val base = normalizeBaseUrl(cfg.hostUrl)
-            val body = apiGet("$base/v/api/v1/mdb/list", authHeaders(cfg))
-            val j = JSONObject(body)
-            val arr = j.optJSONArray("data")
-                ?: j.optJSONObject("data")?.optJSONArray("list")
-                ?: JSONArray()
             val out = mutableListOf(FnMediaLib("", "全部影视", "ALL"))
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val guid = o.optString("guid").ifBlank { o.optString("id") }
-                val name = o.optString("name").ifBlank { o.optString("title").ifBlank { "媒体库 ${i + 1}" } }
-                val cat = o.optString("category").ifBlank { o.optString("type") }
-                if (guid.isNotBlank()) out += FnMediaLib(guid, name, cat)
+            val paths = listOf("/v/api/v1/mdb/list", "/v/api/v1/media/db/list")
+            for (p in paths) {
+                val ok = runCatching {
+                    val j = fnGet(cfg, p)
+                    val arr = j.optJSONArray("data")
+                        ?: j.optJSONObject("data")?.optJSONArray("list")
+                        ?: JSONArray()
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val guid = o.optString("guid").ifBlank { o.optString("id") }
+                        val name = o.optString("name").ifBlank { o.optString("title").ifBlank { "媒体库 ${i + 1}" } }
+                        val cat = o.optString("category").ifBlank { o.optString("type") }
+                        if (guid.isNotBlank()) out += FnMediaLib(guid, name, cat)
+                    }
+                    arr.length() > 0
+                }.getOrDefault(false)
+                if (ok) break
             }
             out
         }
     }
 
-    suspend fun fetchMediaItems(cfg: FnAccountConfig, libGuid: String = "", page: Int = 1, pageSize: Int = 48): Result<List<FnMediaItem>> =
+    suspend fun fetchMediaItems(cfg: FnAccountConfig, libGuid: String = "", page: Int = 1, pageSize: Int = 60): Result<List<FnMediaItem>> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val base = normalizeBaseUrl(cfg.hostUrl)
-                val q = buildString {
-                    append("$base/v/api/v1/item/list?page=$page&page_size=$pageSize")
-                    if (libGuid.isNotBlank()) append("&ancestor_guid=${URLEncoder.encode(libGuid, "UTF-8")}")
+                val req = JSONObject().apply {
+                    put("exclude_folder", 1)
+                    put("sort_column", "sort_title")
+                    put("sort_type", "ASC")
+                    put("page", page)
+                    put("page_size", pageSize)
+                    if (libGuid.isNotBlank()) {
+                        put("parent_guid", libGuid)
+                        put("ancestor_guid", libGuid)
+                    }
                 }
-                val body = runCatching { apiGet(q, authHeaders(cfg)) }.getOrElse {
-                    // 兼容 POST 形式的 /v/api/v1/item/list
-                    val reqJson = JSONObject().apply {
-                        put("page", page)
-                        put("page_size", pageSize)
-                        if (libGuid.isNotBlank()) put("ancestor_guid", libGuid)
-                    }.toString()
-                    apiPost("$base/v/api/v1/item/list", reqJson, authHeaders(cfg))
-                }
-                val j = JSONObject(body)
+                val (j, _) = fnPost(cfg, "/v/api/v1/item/list", req)
                 val arr = j.optJSONObject("data")?.optJSONArray("list")
                     ?: j.optJSONObject("data")?.optJSONArray("items")
                     ?: j.optJSONArray("data")
@@ -294,19 +408,19 @@ object FnApiClient {
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
                     val guid = o.optString("guid").ifBlank { o.optString("id") }
-                    val title = o.optString("title").ifBlank { o.optString("name").ifBlank { "未命名影片" } }
+                    val title = o.optString("title").ifBlank { o.optString("tv_title") }.ifBlank { o.optString("name") }.ifBlank { "未命名影片" }
                     val type = o.optString("type").ifBlank { "Movie" }
-                    val posterRaw = o.optString("poster").ifBlank { o.optString("cover") }
-                    val backdropRaw = o.optString("backdrop").ifBlank { posterRaw }
-                    val year = o.optString("release_date").take(4).ifBlank { o.optString("year") }
+                    val posterRaw = o.optString("poster").ifBlank { o.optString("posters") }.ifBlank { o.optString("cover") }
+                    val backdropRaw = o.optString("backdrop").ifBlank { o.optString("still_path") }.ifBlank { posterRaw }
+                    val year = o.optString("release_date").ifBlank { o.optString("air_date") }.take(4).ifBlank { o.optString("year") }
                     val rating = o.optString("vote_average").ifBlank { o.optString("rating") }
                     out += FnMediaItem(
                         guid = guid,
                         title = title,
                         subtitle = listOfNotNull(
                             year.takeIf { it.isNotBlank() },
-                            rating.takeIf { it.isNotBlank() && it != "0" }?.let { "★$it" },
-                            if (type.equals("TV", true)) "剧集" else "电影",
+                            rating.takeIf { it.isNotBlank() && it != "0" && it != "0.0" }?.let { "★$it" },
+                            if (type.equals("TV", true) || type.equals("Season", true)) "剧集" else "电影",
                         ).joinToString(" · "),
                         type = type,
                         posterUrl = resolveFnImageUrl(base, posterRaw),
@@ -322,32 +436,53 @@ object FnApiClient {
         }
 
     suspend fun fetchEpisodes(cfg: FnAccountConfig, item: FnMediaItem): List<FnEpisodeItem> = withContext(Dispatchers.IO) {
-        val base = normalizeBaseUrl(cfg.hostUrl)
         val out = mutableListOf<FnEpisodeItem>()
+        // 优先直接查 /v/api/v1/episode/list/{guid}（fntv-electron 真实调用）
         runCatching {
-            // 先拉季列表，再拉每季分集
-            val seasonBody = apiGet("$base/v/api/v1/season/list/${item.guid}", authHeaders(cfg))
-            val sj = JSONObject(seasonBody)
-            val seasons = sj.optJSONArray("data") ?: sj.optJSONObject("data")?.optJSONArray("list") ?: JSONArray()
+            val j = fnGet(cfg, "/v/api/v1/episode/list/${item.guid}")
+            val arr = j.optJSONArray("data") ?: j.optJSONObject("data")?.optJSONArray("list") ?: JSONArray()
+            for (e in 0 until arr.length()) {
+                val eo = arr.optJSONObject(e) ?: continue
+                val sNum = eo.optInt("season_number", 1)
+                val eNum = eo.optInt("episode_number", e + 1)
+                val epTitle = eo.optString("title").ifBlank { "第${eNum}集" }
+                out += FnEpisodeItem(
+                    guid = eo.optString("guid"),
+                    mediaGuid = eo.optString("media_guid").ifBlank { eo.optString("guid") },
+                    name = "第${eNum}集 $epTitle",
+                    seasonNumber = sNum,
+                    episodeNumber = eNum,
+                )
+            }
+        }
+        if (out.isNotEmpty()) return@withContext out
+
+        // 回退：通过 item/list 拉取 parent_guid 子项（季 -> 集）
+        runCatching {
+            val req = JSONObject().put("parent_guid", item.guid).put("exclude_folder", 1).put("sort_column", "sort_title").put("sort_type", "ASC")
+            val (sj, _) = fnPost(cfg, "/v/api/v1/item/list", req)
+            val seasons = sj.optJSONObject("data")?.optJSONArray("list") ?: JSONArray()
             for (s in 0 until seasons.length()) {
                 val so = seasons.optJSONObject(s) ?: continue
                 val sGuid = so.optString("guid")
-                val sNum = so.optInt("season_number", s + 1)
-                if (sGuid.isBlank()) continue
-                val epBody = apiGet("$base/v/api/v1/episode/list/$sGuid", authHeaders(cfg))
-                val ej = JSONObject(epBody)
-                val eps = ej.optJSONArray("data") ?: ej.optJSONObject("data")?.optJSONArray("list") ?: JSONArray()
-                for (e in 0 until eps.length()) {
-                    val eo = eps.optJSONObject(e) ?: continue
-                    val eNum = eo.optInt("episode_number", e + 1)
-                    val epTitle = eo.optString("title").ifBlank { "第${eNum}集" }
-                    out += FnEpisodeItem(
-                        guid = eo.optString("guid"),
-                        mediaGuid = eo.optString("media_guid").ifBlank { eo.optString("guid") },
-                        name = if (seasons.length() > 1) "S${sNum}E${eNum} $epTitle" else "第${eNum}集 $epTitle",
-                        seasonNumber = sNum,
-                        episodeNumber = eNum,
-                    )
+                val sType = so.optString("type")
+                if (sType.equals("Episode", true)) {
+                    val eNum = so.optInt("episode_number", s + 1)
+                    out += FnEpisodeItem(sGuid, so.optString("media_guid").ifBlank { sGuid }, "第${eNum}集 ${so.optString("title")}", 1, eNum)
+                } else if (sGuid.isNotBlank()) {
+                    val ej = fnGet(cfg, "/v/api/v1/episode/list/$sGuid")
+                    val eps = ej.optJSONArray("data") ?: ej.optJSONObject("data")?.optJSONArray("list") ?: JSONArray()
+                    for (e in 0 until eps.length()) {
+                        val eo = eps.optJSONObject(e) ?: continue
+                        val eNum = eo.optInt("episode_number", e + 1)
+                        out += FnEpisodeItem(
+                            guid = eo.optString("guid"),
+                            mediaGuid = eo.optString("media_guid").ifBlank { eo.optString("guid") },
+                            name = "S${s + 1}E${eNum} ${eo.optString("title")}",
+                            seasonNumber = s + 1,
+                            episodeNumber = eNum,
+                        )
+                    }
                 }
             }
         }
@@ -358,36 +493,22 @@ object FnApiClient {
         withContext(Dispatchers.IO) {
             runCatching {
                 val base = normalizeBaseUrl(cfg.hostUrl)
-                // 优先调用 /v/api/v1/play/info 获取播放直链或 media_guid
                 val infoRes = runCatching {
-                    val reqJson = JSONObject().put("item_guid", itemGuid).toString()
-                    val body = apiPost("$base/v/api/v1/play/info", reqJson, authHeaders(cfg))
-                    val data = JSONObject(body).optJSONObject("data")
-                    val direct = data?.optString("play_url").orEmpty()
-                        .ifBlank { data?.optString("url").orEmpty() }
-                    val mg = data?.optString("media_guid").orEmpty()
-                        .ifBlank { data?.optJSONObject("media")?.optString("guid").orEmpty() }
-                    direct to mg
-                }.getOrNull()
-
-                val directUrl = infoRes?.first.orEmpty()
-                if (directUrl.startsWith("http")) return@runCatching directUrl
-                if (directUrl.startsWith("/")) return@runCatching "$base$directUrl"
-
-                val finalMediaGuid = infoRes?.second?.takeIf { it.isNotBlank() }
-                    ?: mediaGuid.takeIf { it.isNotBlank() }
-                    ?: itemGuid
+                    val (j, _) = fnPost(cfg, "/v/api/v1/play/info", JSONObject().put("item_guid", itemGuid))
+                    val data = j.optJSONObject("data")
+                    data?.optString("media_guid").orEmpty()
+                }.getOrNull().orEmpty()
+                val finalMediaGuid = infoRes.ifBlank { mediaGuid }.ifBlank { itemGuid }
                 "$base/v/api/v1/media/range/$finalMediaGuid"
             }
         }
 
-    // ──────────────────────── 3. 飞牛相册 API（含 WebDAV 兜底） ────────────────────────
+    // ──────────────────────── 3. 飞牛相册（原生 API + WebDAV 2 层深度照片目录发现） ────────────────────────
     suspend fun fetchAlbums(cfg: FnAccountConfig): Result<List<FnAlbum>> = withContext(Dispatchers.IO) {
         val base = normalizeBaseUrl(cfg.hostUrl)
-        // 优先尝试飞牛相册原生 API /p/api/v1/album/list
+        // 1. 尝试飞牛相册原生 API（带签名与 Cookie）
         val native = runCatching {
-            val body = apiGet("$base/p/api/v1/album/list", authHeaders(cfg))
-            val j = JSONObject(body)
+            val j = fnGet(cfg, "/p/api/v1/album/list")
             val arr = j.optJSONArray("data")
                 ?: j.optJSONObject("data")?.optJSONArray("list")
                 ?: JSONArray()
@@ -398,57 +519,65 @@ object FnApiClient {
                 val name = o.optString("name").ifBlank { o.optString("title").ifBlank { "相册 ${i + 1}" } }
                 val count = o.optInt("count", o.optInt("photo_count", 0))
                 val cover = o.optString("cover").ifBlank { o.optString("cover_url") }
-                if (id.isNotBlank()) {
-                    out += FnAlbum(id, name, count, resolveFnImageUrl(base, cover))
-                }
+                if (id.isNotBlank()) out += FnAlbum(id, name, count, resolveFnImageUrl(base, cover))
             }
             out
         }.getOrNull()
-
         if (!native.isNullOrEmpty()) return@withContext Result.success(native)
 
-        // 兜底：通过飞牛 WebDAV 发现照片目录（Photos / 相册 / 根目录）
+        // 2. 自动通过 WebDAV 探测包含照片的目录（扫描根目录 + 2 层子目录，优先匹配 Photos/DCIM/相册）
         val davRoot = listWebDavDir(cfg, "/")
         if (davRoot.isSuccess) {
-            val dirs = davRoot.getOrDefault(emptyList()).filter { it.isDir }
-            val photoDirs = dirs.sortedByDescending {
+            val rootEntries = davRoot.getOrDefault(emptyList())
+            val foundAlbums = mutableListOf<FnAlbum>()
+
+            val rootPhotos = rootEntries.count { it.isImage || it.isVideo }
+            if (rootPhotos > 0) {
+                foundAlbums += FnAlbum("dav:/", "根目录照片", rootPhotos, "", true, "/")
+            }
+
+            val topDirs = rootEntries.filter { it.isDir }.sortedByDescending {
                 val n = it.name.lowercase(Locale.ROOT)
                 n.contains("photo") || n.contains("相册") || n.contains("dcim") || n.contains("pic") || n.contains("图")
             }
-            val albums = photoDirs.map { d ->
-                FnAlbum(
-                    id = "dav:${d.href}",
-                    name = "${d.name}（WebDAV）",
-                    count = 0,
-                    coverUrl = "",
-                    isWebDavFallback = true,
-                    davPath = d.href,
-                )
+
+            for (dir in topDirs.take(10)) {
+                val sub = listWebDavDir(cfg, dir.href).getOrDefault(emptyList())
+                val directMedia = sub.count { it.isImage || it.isVideo }
+                if (directMedia > 0) {
+                    foundAlbums += FnAlbum("dav:${dir.href}", dir.name, directMedia, "", true, dir.href)
+                }
+                // 往下再扫一层子文件夹（例如 /Photos/2026旅行/）
+                for (childDir in sub.filter { it.isDir }.take(6)) {
+                    val sub2 = listWebDavDir(cfg, childDir.href).getOrDefault(emptyList())
+                    val c2 = sub2.count { it.isImage || it.isVideo }
+                    if (c2 > 0) {
+                        foundAlbums += FnAlbum("dav:${childDir.href}", "${dir.name}/${childDir.name}", c2, "", true, childDir.href)
+                    }
+                }
             }
-            return@withContext Result.success(albums)
+            // 若还没扫到有图片的目录，也把根目录文件夹列出来供手动浏览
+            if (foundAlbums.isEmpty()) {
+                topDirs.forEach { d ->
+                    foundAlbums += FnAlbum("dav:${d.href}", d.name, 0, "", true, d.href)
+                }
+            }
+            return@withContext Result.success(foundAlbums)
         }
-        Result.failure(IllegalStateException("无法连接飞牛相册（请确认已登录飞牛账号或已开启 WebDAV）"))
+        Result.failure(IllegalStateException("无法连接飞牛相册，请在飞牛开启 WebDAV（默认 5005 端口）或检查登录状态"))
     }
 
     suspend fun fetchAlbumPhotos(cfg: FnAccountConfig, album: FnAlbum): Result<List<FnPhotoItem>> = withContext(Dispatchers.IO) {
         if (album.isWebDavFallback) {
             return@withContext listWebDavDir(cfg, album.davPath).map { entries ->
                 entries.filter { it.isImage || it.isVideo }.map { e ->
-                    FnPhotoItem(
-                        id = e.href,
-                        name = e.name,
-                        thumbUrl = e.fullUrl,
-                        fullUrl = e.fullUrl,
-                        isVideo = e.isVideo,
-                        dateLabel = e.lastModified,
-                    )
+                    FnPhotoItem(e.href, e.name, e.fullUrl, e.fullUrl, e.isVideo, e.lastModified)
                 }
             }
         }
         runCatching {
             val base = normalizeBaseUrl(cfg.hostUrl)
-            val body = apiGet("$base/p/api/v1/album/photos?album_id=${URLEncoder.encode(album.id, "UTF-8")}&page=1&page_size=60", authHeaders(cfg))
-            val j = JSONObject(body)
+            val j = fnGet(cfg, "/p/api/v1/album/photos?album_id=${URLEncoder.encode(album.id, "UTF-8")}&page=1&page_size=80")
             val arr = j.optJSONObject("data")?.optJSONArray("list")
                 ?: j.optJSONArray("data")
                 ?: JSONArray()
@@ -484,17 +613,16 @@ object FnApiClient {
             val cleanPath = if (path.startsWith("/")) path else "/$path"
             val targetUrl = if (cleanPath.startsWith("http")) cleanPath else davBase + encodeDavPath(cleanPath)
             val propBody = """<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/><d:getlastmodified/><d:displayname/></d:prop></d:propfind>"""
-            val reqBuilder = Request.Builder()
+            val rb = Request.Builder()
                 .url(targetUrl)
                 .method("PROPFIND", propBody.toRequestBody(xmlMediaType))
                 .header("Depth", "1")
-            webDavAuthHeaders(cfg).forEach { (k, v) -> reqBuilder.header(k, v) }
+            webDavAuthHeaders(cfg).forEach { (k, v) -> rb.header(k, v) }
 
-            client.newCall(reqBuilder.build()).execute().use { resp ->
+            client.newCall(rb.build()).execute().use { resp ->
                 if (resp.code == 401 || resp.code == 403) error("WebDAV 鉴权失败（请检查飞牛用户名密码与 WebDAV 权限）")
                 if (resp.code !in 200..299 && resp.code != 207) error("WebDAV 请求失败（HTTP ${resp.code}）")
-                val xml = resp.body.string()
-                parseWebDavResponses(davBase, cleanPath, xml)
+                parseWebDavResponses(davBase, cleanPath, resp.body.string())
             }
         }
     }
@@ -511,12 +639,10 @@ object FnApiClient {
         for (m in respRegex.findAll(xml)) {
             val block = m.groupValues[1]
             val rawHref = hrefRegex.find(block)?.groupValues?.getOrNull(1)?.trim() ?: continue
-            val hrefPath = runCatching {
-                if (rawHref.startsWith("http")) URI(rawHref).rawPath else rawHref
-            }.getOrDefault(rawHref)
+            val hrefPath = runCatching { if (rawHref.startsWith("http")) URI(rawHref).rawPath else rawHref }.getOrDefault(rawHref)
             val decoded = runCatching { URLDecoder.decode(hrefPath, "UTF-8") }.getOrDefault(hrefPath)
             val normHref = decoded.trimEnd('/').ifBlank { "/" }
-            if (normHref == normCur) continue // 跳过目录自身
+            if (normHref == normCur) continue
 
             val isDir = isDirRegex.containsMatchIn(block) || rawHref.endsWith("/")
             val name = normHref.substringAfterLast('/').ifBlank { normHref }
@@ -524,14 +650,7 @@ object FnApiClient {
             val mod = modRegex.find(block)?.groupValues?.getOrNull(1)?.trim().orEmpty()
             val fullUrl = if (rawHref.startsWith("http")) rawHref else davBase + hrefPath
 
-            out += FnFileEntry(
-                name = name,
-                href = decoded,
-                fullUrl = fullUrl,
-                isDir = isDir,
-                sizeBytes = size,
-                lastModified = mod,
-            )
+            out += FnFileEntry(name, decoded, fullUrl, isDir, size, mod)
         }
         return out.sortedWith(compareByDescending<FnFileEntry> { it.isDir }.thenBy { it.name.lowercase(Locale.ROOT) })
     }
@@ -552,31 +671,11 @@ object FnApiClient {
                     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
                     var sample = 1
                     while (opts.outWidth / sample > maxDim || opts.outHeight / sample > maxDim) sample *= 2
-                    val decOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decOpts)?.also { bmp ->
-                        imgCache?.put(cacheKey, bmp)
-                    }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+                        ?.also { imgCache?.put(cacheKey, it) }
                 }
             }.getOrNull()
         }
-
-    private fun apiGet(url: String, headers: Map<String, String>): String {
-        val rb = Request.Builder().url(url).get()
-        headers.forEach { (k, v) -> rb.header(k, v) }
-        client.newCall(rb.build()).execute().use { resp ->
-            if (!resp.isSuccessful) error("HTTP ${resp.code}")
-            return resp.body.string()
-        }
-    }
-
-    private fun apiPost(url: String, jsonBody: String, headers: Map<String, String>): String {
-        val rb = Request.Builder().url(url).post(jsonBody.toRequestBody(jsonMediaType))
-        headers.forEach { (k, v) -> rb.header(k, v) }
-        client.newCall(rb.build()).execute().use { resp ->
-            if (!resp.isSuccessful) error("HTTP ${resp.code}")
-            return resp.body.string()
-        }
-    }
 
     private fun normalizeBaseUrl(raw: String): String {
         val t = raw.trim().trimEnd('/')
@@ -588,7 +687,9 @@ object FnApiClient {
         val t = raw.trim()
         if (t.isBlank()) return ""
         if (t.startsWith("http://", true) || t.startsWith("https://", true)) return t
-        return if (t.startsWith("/")) "$base$t" else "$base/v/api/v1/sys/img$t"
+        return if (t.startsWith("/v/")) "$base$t"
+        else if (t.startsWith("/")) "$base/v/api/v1/sys/img$t"
+        else "$base/v/api/v1/sys/img/$t"
     }
 
     private fun encodeDavPath(path: String): String =
