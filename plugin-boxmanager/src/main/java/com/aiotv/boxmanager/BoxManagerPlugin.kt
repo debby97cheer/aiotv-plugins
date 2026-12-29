@@ -42,15 +42,16 @@ class BoxManagerPlugin : AioFeaturePlugin {
 
     override val id: String = "com.aiotv.boxmanager"
     override val tabLabel: String = "管家"
-    override val version: String = "1.1.1"
+    override val version: String = "1.2.0"
     override val author: String = "Community"
     override val description: String =
-        "透明沉浸大屏管家：局域网快传、11类全能导源（ZIP递归）、3列硬件仪表盘、一键清内存/缓存/垃圾与多列应用管理"
+        "透明沉浸大屏管家：局域网快传、11类全能导源、3列硬件仪表盘与清理、多列应用管理及双栏 Root 文件管理器"
 
     private enum class Section(val title: String) {
         IMPORT("万能导源"),
         STATUS("盒子状态"),
         APPS("应用管理"),
+        FILES("文件管理"),
         TRANSFER("局域网快传"),
     }
 
@@ -75,6 +76,7 @@ class BoxManagerPlugin : AioFeaturePlugin {
     private var statusWidgets: StatusWidgets? = null
     private var importLogView: TextView? = null
     private var cleanHintView: TextView? = null
+    private var fileManager: DualPaneFileManager? = null
     private var topBarHiddenState: Boolean = false
     private var suppressHideUntilMs: Long = 0L
 
@@ -238,6 +240,7 @@ class BoxManagerPlugin : AioFeaturePlugin {
         statusWidgets = null
         importLogView = null
         cleanHintView = null
+        fileManager = null
         rootFrame = null
         contentContainer = null
         overlayContainer = null
@@ -277,9 +280,39 @@ class BoxManagerPlugin : AioFeaturePlugin {
             Section.IMPORT -> buildImportView(ctx)
             Section.STATUS -> buildStatusView(ctx)
             Section.APPS -> buildAppsView(ctx)
+            Section.FILES -> buildFilesView(ctx)
             Section.TRANSFER -> buildTransferView(ctx)
         }
         container.addView(view)
+    }
+
+    private fun buildFilesView(ctx: Context): View {
+        val host = hostRef ?: return View(ctx)
+        val sc = scope ?: return View(ctx)
+        val fm = fileManager ?: DualPaneFileManager(
+            ctx = ctx,
+            host = host,
+            scope = sc,
+            navUpId = activeNavButtonId(),
+            attachScroll = { attachImmersiveScroll(it, ctx) },
+            showOverlay = { title, builder -> showOverlayDialog(ctx, title, builder) },
+            showFullscreenView = { v ->
+                val ov = overlayContainer ?: return@DualPaneFileManager
+                ov.removeAllViews()
+                ov.addView(v)
+                ov.visibility = View.VISIBLE
+            },
+            closeOverlay = { closeOverlay() },
+            onSourceImportFile = { f ->
+                sc.launch {
+                    val report = SourceAutoImporter.importFile(ctx.applicationContext, f, f.name)
+                    lastImportLog = formatReportLog(report)
+                    host.showToast("导源完成：成功 ${report.successCount}/${report.items.size}")
+                    switchSection(Section.IMPORT)
+                }
+            },
+        ).also { fileManager = it }
+        return fm.createView()
     }
 
     // ──────────────────────── 1. 万能导源面板 ────────────────────────

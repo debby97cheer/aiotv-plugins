@@ -2,8 +2,8 @@
   "id": "com.aiotv.boxmanager",
   "tabLabel": "管家",
   "entryClass": "com.aiotv.boxmanager.BoxManagerPlugin",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "author": "Community",
-  "description": "透明沉浸大屏管家：局域网快传、11类全能导源（ZIP递归）、3列硬件仪表盘、一键清内存/缓存/垃圾与多列应用管理",
+  "description": "透明沉浸大屏管家：局域网快传、11类全能导源、3列硬件仪表盘与清理、多列应用管理及双栏 Root 文件管理器",
   "minApiVersion": 1
 }
