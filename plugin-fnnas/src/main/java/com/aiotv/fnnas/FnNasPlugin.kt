@@ -41,7 +41,7 @@ class FnNasPlugin : AioFeaturePlugin {
 
     override val id: String = "com.aiotv.fnnas"
     override val tabLabel: String = "飞牛"
-    override val version: String = "1.1.1"
+    override val version: String = "1.2.0"
     override val author: String = "Community"
     override val description: String =
         "飞牛 fnOS 私有云大屏客户端：Authx签名直连影视/相册/缩略图文件、官方扫码与手机配网、全屏画廊切图轮播、蓝白/蓝黑透明沉浸双主题"
@@ -70,6 +70,7 @@ class FnNasPlugin : AioFeaturePlugin {
     private var palette: FnPalette = FnTheme.LIGHT
     private var currentSection: Section = Section.CONNECT
     private var account: FnAccountConfig = FnAccountConfig()
+    private var savedAccounts: List<FnAccountConfig> = emptyList()
 
     private var discoveredDevices: List<DiscoveredFnDevice> = emptyList()
     private var isScanningLan: Boolean = false
@@ -85,9 +86,15 @@ class FnNasPlugin : AioFeaturePlugin {
     private var activeAlbumIndex: Int = 0
     private var albumPhotos: List<FnPhotoItem> = emptyList()
 
-    // 文件浏览状态
+    // 文件浏览状态 + 目录级焦点记忆（进入子文件夹聚焦首项，返回上级还原到原文件夹焦点）
     private val filePathStack = ArrayDeque<String>()
     private var currentFiles: List<FnFileEntry> = emptyList()
+    private val fileFocusMemory = HashMap<String, String>() // dirPath -> lastFocusedHref
+    private var shouldRestoreFileFocus: Boolean = false
+
+    // 相册子目录栈与焦点记忆
+    private val albumPathStack = ArrayDeque<String>()
+    private val albumFocusMemory = HashMap<String, String>()
 
     // 全屏图片查看器状态
     private var galleryPhotos: List<FnPhotoItem> = emptyList()
@@ -109,9 +116,12 @@ class FnNasPlugin : AioFeaturePlugin {
         isDarkMode = host.getPreference("fn_theme", "dark") == "dark"
         palette = if (isDarkMode) FnTheme.DARK else FnTheme.LIGHT
         account = FnAccountConfig.fromJson(host.getPreference("fn_account", ""))
+        savedAccounts = loadSavedAccounts(host)
+        if (account.isConfigured) rememberAccount(host, account)
         FnApiClient.onTokenRefreshed = { refreshed ->
             account = refreshed
             host.putPreference("fn_account", refreshed.toJson())
+            rememberAccount(host, refreshed)
         }
         currentSection = if (account.isConfigured) Section.MEDIA else Section.CONNECT
         if (filePathStack.isEmpty()) filePathStack.addLast("/")
@@ -127,6 +137,7 @@ class FnNasPlugin : AioFeaturePlugin {
                         val logged = res.getOrThrow()
                         account = logged
                         host.putPreference("fn_account", logged.toJson())
+                        rememberAccount(host, logged)
                         scope?.launch {
                             host.showToast("已连接飞牛 NAS：${logged.hostUrl}")
                             currentSection = Section.MEDIA
@@ -161,7 +172,13 @@ class FnNasPlugin : AioFeaturePlugin {
         }
         if (currentSection == Section.FILES && filePathStack.size > 1) {
             filePathStack.removeLast()
+            shouldRestoreFileFocus = true
             renderSection(Section.FILES)
+            return true
+        }
+        if (currentSection == Section.PHOTOS && albumPathStack.size > 1) {
+            albumPathStack.removeLast()
+            renderSection(Section.PHOTOS)
             return true
         }
         setHostTopBarHidden(false)
@@ -372,7 +389,8 @@ class FnNasPlugin : AioFeaturePlugin {
             gridCol.removeAllViews()
             gridCol.addView(FnTheme.makeWallpaperText(ctx, palette, "正在加载影视列表...", 13f))
             scope?.launch {
-                val res = FnApiClient.fetchMediaItems(account, libGuid)
+                val realLibGuids = mediaLibs.map { it.guid }.filter { it.isNotBlank() }
+                val res = FnApiClient.fetchMediaItems(account, libGuid, fallbackLibGuids = realLibGuids)
                 gridCol.removeAllViews()
                 res.onSuccess { list ->
                     mediaItems = list
@@ -383,7 +401,7 @@ class FnNasPlugin : AioFeaturePlugin {
                         addGridRows(ctx, gridCol, cards, cols, gapDp = 12)
                     }
                 }.onFailure { err ->
-                    gridCol.addView(FnTheme.makeWallpaperText(ctx, palette, "加载失败：${err.message}（请检查飞牛账号密码或飞牛影视服务）", 13f))
+                    gridCol.addView(FnTheme.makeWallpaperText(ctx, palette, "加载失败：${err.message}\n当前地址：${account.hostUrl}（可点击右上角「设备连接」检查端口 5666/5667/8005）", 13f))
                 }
             }
         }
@@ -842,6 +860,7 @@ class FnNasPlugin : AioFeaturePlugin {
         if (filePathStack.size > 1) {
             topBar.addView(FnTheme.makePillButton(ctx, palette, "← 返回上级") {
                 filePathStack.removeLast()
+                shouldRestoreFileFocus = true
                 renderSection(Section.FILES)
             }.apply {
                 nextFocusUpId = navUpId
@@ -856,6 +875,7 @@ class FnNasPlugin : AioFeaturePlugin {
             ellipsize = TextUtils.TruncateAt.START
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
+        val backBtn = if (filePathStack.size > 1) topBar.getChildAt(0) else null
         topBar.addView(FnTheme.makePillButton(ctx, palette, "刷新") {
             renderSection(Section.FILES)
         }.apply { nextFocusUpId = navUpId })
@@ -877,11 +897,32 @@ class FnNasPlugin : AioFeaturePlugin {
                 currentFiles = entries
                 if (entries.isEmpty()) {
                     gridCol.addView(FnTheme.makeWallpaperText(ctx, palette, "当前文件夹为空。", 13f))
+                    if (shouldRestoreFileFocus) {
+                        shouldRestoreFileFocus = false
+                        backBtn?.post { backBtn.requestFocus() }
+                    }
                 } else {
-                    val tiles = entries.map { buildFileTile(ctx, it, entries) }
+                    val tileMap = LinkedHashMap<String, View>()
+                    val tiles = entries.map { e ->
+                        buildFileTile(ctx, e, entries).also { v -> tileMap[e.href] = v }
+                    }
                     addGridRows(ctx, gridCol, tiles, cols, gapDp = 10)
+                    if (shouldRestoreFileFocus) {
+                        shouldRestoreFileFocus = false
+                        val rememberedHref = fileFocusMemory[curPath]
+                        val targetView = rememberedHref?.let { tileMap[it] } ?: tiles.firstOrNull()
+                        targetView?.post {
+                            targetView.requestFocus()
+                            scroll.requestChildRectangleOnScreen(
+                                targetView,
+                                android.graphics.Rect(0, 0, targetView.width, targetView.height),
+                                false,
+                            )
+                        }
+                    }
                 }
             }.onFailure { err ->
+                shouldRestoreFileFocus = false
                 gridCol.addView(FnTheme.makeWallpaperText(ctx, palette, "目录读取失败：${err.message}\n提示：请在飞牛 fnOS「系统设置 → 文件共享协议」中开启 WebDAV（默认端口 5005）。", 13f))
             }
         }
@@ -891,9 +932,12 @@ class FnNasPlugin : AioFeaturePlugin {
     private fun buildFileTile(ctx: Context, entry: FnFileEntry, siblings: List<FnFileEntry>): View {
         val card = FnTheme.makeCard(ctx, palette, paddingDp = 12, focusable = true).apply {
             setOnClickListener {
+                val curDir = filePathStack.lastOrNull() ?: "/"
+                fileFocusMemory[curDir] = entry.href
                 when {
                     entry.isDir -> {
                         filePathStack.addLast(entry.href)
+                        shouldRestoreFileFocus = true
                         renderSection(Section.FILES)
                     }
                     entry.isVideo || entry.isAudio -> {
@@ -1037,6 +1081,61 @@ class FnNasPlugin : AioFeaturePlugin {
         statusCard.addView(actRow)
         leftCol.addView(statusCard)
 
+        // 已记住的登录账号列表（一键秒登，无需重复输账号密码）
+        if (savedAccounts.isNotEmpty()) {
+            val savedCard = FnTheme.makeCard(ctx, palette, 14).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = FnTheme.dp(ctx, 12) }
+            }
+            savedCard.addView(FnTheme.makeTitle(ctx, palette, "已记住的账号（点击一键切换登录）", 15f))
+            savedCard.addView(FnTheme.makeSub(ctx, palette, "已自动保存历史登录过的飞牛账号，免重复输入密码", 11.5f).apply {
+                setPadding(0, FnTheme.dp(ctx, 3), 0, FnTheme.dp(ctx, 8))
+            })
+            savedAccounts.forEach { acc ->
+                val isCur = acc.hostUrl == account.hostUrl && acc.username == account.username
+                val row = FnTheme.makeCard(ctx, palette, 11, focusable = true).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply { bottomMargin = FnTheme.dp(ctx, 7) }
+                    setOnClickListener {
+                        hostRef?.showToast("正在一键登录 ${acc.username} @ ${acc.hostUrl}...")
+                        scope?.launch {
+                            val res = FnApiClient.login(acc)
+                            res.onSuccess { logged ->
+                                account = logged
+                                hostRef?.putPreference("fn_account", logged.toJson())
+                                hostRef?.let { rememberAccount(it, logged) }
+                                hostRef?.showToast("一键登录成功！")
+                                switchSection(Section.MEDIA)
+                            }.onFailure { err ->
+                                // 即使影视登录失败，若已有账号也允许先切换过去看 WebDAV 文件
+                                account = acc
+                                hostRef?.putPreference("fn_account", acc.toJson())
+                                hostRef?.showToast("影视登录提示：${err.message}")
+                                renderSection(Section.CONNECT)
+                            }
+                        }
+                    }
+                    setOnLongClickListener {
+                        hostRef?.let { removeSavedAccount(it, acc) }
+                        hostRef?.showToast("已移除记住的账号：${acc.username}")
+                        renderSection(Section.CONNECT)
+                        true
+                    }
+                }
+                val tag = if (isCur) "当前使用" else "点击秒登 · 长按删除"
+                row.addView(FnTheme.makeTitle(ctx, palette, "${acc.username}  @  ${acc.hostUrl}", 14f))
+                row.addView(FnTheme.makeSub(ctx, palette, "WebDAV: ${acc.effectiveWebDavUrl()}  ·  $tag", 11.5f).apply {
+                    setPadding(0, FnTheme.dp(ctx, 2), 0, 0)
+                })
+                savedCard.addView(row)
+            }
+            leftCol.addView(savedCard)
+        }
+
         // 发现的设备列表
         val listCard = FnTheme.makeCard(ctx, palette, 14)
         listCard.addView(FnTheme.makeTitle(ctx, palette, "局域网飞牛设备（${discoveredDevices.size}）", 15f))
@@ -1164,6 +1263,7 @@ class FnNasPlugin : AioFeaturePlugin {
                     res.onSuccess { logged ->
                         account = logged
                         hostRef?.putPreference("fn_account", logged.toJson())
+                        hostRef?.let { rememberAccount(it, logged) }
                         closeOverlay()
                         hostRef?.showToast("登录成功！")
                         switchSection(Section.MEDIA)
@@ -1311,6 +1411,38 @@ class FnNasPlugin : AioFeaturePlugin {
             removeAllViews()
             visibility = View.GONE
         }
+    }
+
+    private fun loadSavedAccounts(host: AioHostContext): List<FnAccountConfig> {
+        val raw = host.getPreference("fn_saved_accounts", "")
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val s = arr.optString(i)
+                if (s.isBlank()) null else FnAccountConfig.fromJson(s).takeIf { it.isConfigured }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun rememberAccount(host: AioHostContext, cfg: FnAccountConfig) {
+        if (!cfg.isConfigured) return
+        val next = listOf(cfg) + savedAccounts.filterNot {
+            it.hostUrl.equals(cfg.hostUrl, true) && it.username.equals(cfg.username, true)
+        }
+        savedAccounts = next.take(10)
+        val arr = org.json.JSONArray()
+        savedAccounts.forEach { arr.put(it.toJson()) }
+        host.putPreference("fn_saved_accounts", arr.toString())
+    }
+
+    private fun removeSavedAccount(host: AioHostContext, cfg: FnAccountConfig) {
+        savedAccounts = savedAccounts.filterNot {
+            it.hostUrl.equals(cfg.hostUrl, true) && it.username.equals(cfg.username, true)
+        }
+        val arr = org.json.JSONArray()
+        savedAccounts.forEach { arr.put(it.toJson()) }
+        host.putPreference("fn_saved_accounts", arr.toString())
     }
 
     private fun activeNavButtonId(): Int = tabButtons[currentSection]?.id ?: View.NO_ID

@@ -161,7 +161,8 @@ object FnApiClient {
             .hostnameVerifier { _, _ -> true }
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
-            .followRedirects(true)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 
@@ -241,6 +242,19 @@ object FnApiClient {
         return map
     }
 
+    private fun resolveRedirectBaseAndPath(currentBase: String, location: String): Pair<String, String> {
+        val loc = location.trim()
+        return if (loc.startsWith("http://", true) || loc.startsWith("https://", true)) {
+            val u = URI(loc)
+            val portPart = if (u.port > 0) ":${u.port}" else ""
+            val newBase = "${u.scheme}://${u.host}$portPart"
+            val q = if (!u.rawQuery.isNullOrBlank()) "?${u.rawQuery}" else ""
+            newBase to (u.rawPath.ifBlank { "/" } + q)
+        } else {
+            currentBase to (if (loc.startsWith("/")) loc else "/$loc")
+        }
+    }
+
     private fun ensureSignedLoginSync(cfg: FnAccountConfig): FnAccountConfig {
         if (cfg.username.isBlank() || cfg.password.isBlank()) return cfg
         val base = normalizeBaseUrl(cfg.hostUrl)
@@ -250,53 +264,103 @@ object FnApiClient {
             put("username", cfg.username)
             put("password", cfg.password)
         }
-        return runCatching {
-            val (j, setCookie) = fnPostRaw(cfg.copy(hostUrl = base, token = ""), "/v/api/v1/login", payload)
-            val data = j.optJSONObject("data") ?: j
-            val t = data.optString("token").ifBlank { data.optString("access_token") }
-            val updated = cfg.copy(
-                hostUrl = base,
-                token = t.ifBlank { cfg.token },
-                cookie = setCookie.ifBlank { cfg.cookie },
-            )
-            if (updated.token.isNotBlank()) onTokenRefreshed?.invoke(updated)
-            updated
-        }.getOrDefault(cfg)
+        val uri = runCatching { URI(base) }.getOrNull()
+        val host = uri?.host.orEmpty()
+        val candidates = buildList {
+            add(base)
+            if (host.isNotBlank()) {
+                val h5666 = "http://$host:5666"
+                val h5667 = "https://$host:5667"
+                val h8005 = "http://$host:8005"
+                if (h5666 != base) add(h5666)
+                if (h5667 != base) add(h5667)
+                if (h8005 != base) add(h8005)
+            }
+        }
+        for (candBase in candidates) {
+            val res = runCatching {
+                val (j, setCookie, finalBase) = fnPostRaw(cfg.copy(hostUrl = candBase, token = ""), "/v/api/v1/login", payload)
+                val data = j.optJSONObject("data") ?: j
+                val t = data.optString("token").ifBlank { data.optString("access_token") }
+                if (t.isNotBlank()) {
+                    val updated = cfg.copy(
+                        hostUrl = finalBase,
+                        token = t,
+                        cookie = setCookie.ifBlank { cfg.cookie },
+                    )
+                    onTokenRefreshed?.invoke(updated)
+                    updated
+                } else null
+            }.getOrNull()
+            if (res != null) return res
+        }
+        return cfg
     }
 
-    private fun fnGetRaw(cfg: FnAccountConfig, path: String): JSONObject {
-        val base = normalizeBaseUrl(cfg.hostUrl)
-        val rb = Request.Builder().url("$base$path").get()
-        signedHeaders(cfg, path, "").forEach { (k, v) -> rb.header(k, v) }
-        client.newCall(rb.build()).execute().use { resp ->
-            val raw = resp.body.string()
-            if (!resp.isSuccessful) error("HTTP ${resp.code}")
-            val j = JSONObject(raw)
-            val code = j.optInt("code", 0)
-            if (code != 0) error(j.optString("msg").ifBlank { "接口错误 code=$code" })
-            return j
+    private fun fnGetRaw(cfg: FnAccountConfig, path: String, maxRedirect: Int = 3): JSONObject {
+        var curBase = normalizeBaseUrl(cfg.hostUrl)
+        var curPath = path
+        for (hop in 0..maxRedirect) {
+            val rb = Request.Builder().url("$curBase$curPath").get()
+            signedHeaders(cfg, curPath, "").forEach { (k, v) -> rb.header(k, v) }
+            client.newCall(rb.build()).execute().use { resp ->
+                if (resp.code in setOf(301, 302, 307, 308)) {
+                    val loc = resp.header("Location").orEmpty()
+                    if (loc.isNotBlank() && hop < maxRedirect) {
+                        val (nb, np) = resolveRedirectBaseAndPath(curBase, loc)
+                        curBase = nb
+                        curPath = np
+                        continue
+                    }
+                }
+                val raw = resp.body.string()
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                val j = JSONObject(raw)
+                val code = j.optInt("code", 0)
+                if (code != 0) error(j.optString("msg").ifBlank { "接口错误 code=$code" })
+                return j
+            }
         }
+        error("重定向次数过多")
     }
 
-    private fun fnPostRaw(cfg: FnAccountConfig, path: String, payloadObj: JSONObject = JSONObject()): Pair<JSONObject, String> {
-        val base = normalizeBaseUrl(cfg.hostUrl)
-        val copy = JSONObject(payloadObj.toString())
-        if (!copy.has("nonce")) copy.put("nonce", randomNonce())
-        val bodyStr = copy.toString()
-        val rb = Request.Builder().url("$base$path").post(bodyStr.toRequestBody(jsonMediaType))
-        signedHeaders(cfg, path, bodyStr).forEach { (k, v) -> rb.header(k, v) }
-        client.newCall(rb.build()).execute().use { resp ->
-            val raw = resp.body.string()
-            val cookies = resp.headers("Set-Cookie")
-                .map { it.substringBefore(';').trim() }
-                .filter { it.isNotBlank() }
-                .joinToString("; ")
-            if (!resp.isSuccessful) error("HTTP ${resp.code}")
-            val j = JSONObject(raw)
-            val code = j.optInt("code", 0)
-            if (code != 0) error(j.optString("msg").ifBlank { "接口错误 code=$code" })
-            return j to cookies
+    private fun fnPostRaw(
+        cfg: FnAccountConfig,
+        path: String,
+        payloadObj: JSONObject = JSONObject(),
+        maxRedirect: Int = 3,
+    ): Triple<JSONObject, String, String> {
+        var curBase = normalizeBaseUrl(cfg.hostUrl)
+        var curPath = path
+        for (hop in 0..maxRedirect) {
+            val copy = JSONObject(payloadObj.toString())
+            copy.put("nonce", randomNonce())
+            val bodyStr = copy.toString()
+            val rb = Request.Builder().url("$curBase$curPath").post(bodyStr.toRequestBody(jsonMediaType))
+            signedHeaders(cfg, curPath, bodyStr).forEach { (k, v) -> rb.header(k, v) }
+            client.newCall(rb.build()).execute().use { resp ->
+                if (resp.code in setOf(301, 302, 307, 308)) {
+                    val loc = resp.header("Location").orEmpty()
+                    if (loc.isNotBlank() && hop < maxRedirect) {
+                        val (nb, np) = resolveRedirectBaseAndPath(curBase, loc)
+                        curBase = nb
+                        curPath = np
+                        continue
+                    }
+                }
+                val raw = resp.body.string()
+                val cookies = resp.headers("Set-Cookie")
+                    .map { it.substringBefore(';').trim() }
+                    .filter { it.isNotBlank() }
+                    .joinToString("; ")
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                val j = JSONObject(raw)
+                val code = j.optInt("code", 0)
+                if (code != 0) error(j.optString("msg").ifBlank { "接口错误 code=$code" })
+                return Triple(j, cookies, curBase)
+            }
         }
+        error("重定向次数过多")
     }
 
     private fun fnGet(cfg: FnAccountConfig, path: String): JSONObject {
@@ -315,20 +379,26 @@ object FnApiClient {
 
     private fun fnPost(cfg: FnAccountConfig, path: String, payloadObj: JSONObject = JSONObject()): Pair<JSONObject, String> {
         val cur = if (cfg.token.isBlank() && path != "/v/api/v1/login") ensureSignedLoginSync(cfg) else cfg
-        return runCatching { fnPostRaw(cur, path, payloadObj) }.getOrElse { err ->
+        return runCatching {
+            val (j, ck, _) = fnPostRaw(cur, path, payloadObj)
+            j to ck
+        }.getOrElse { err ->
             val msg = err.message.orEmpty()
             if (path != "/v/api/v1/login" &&
                 (msg.contains("Auth", true) || msg.contains("401") || msg.contains("token", true)) &&
                 cur.username.isNotBlank() && cur.password.isNotBlank()
             ) {
                 val refreshed = ensureSignedLoginSync(cur)
-                if (refreshed.token.isNotBlank()) return fnPostRaw(refreshed, path, payloadObj)
+                if (refreshed.token.isNotBlank()) {
+                    val (j2, ck2, _) = fnPostRaw(refreshed, path, payloadObj)
+                    return j2 to ck2
+                }
             }
             throw err
         }
     }
 
-    // ──────────────────────── 1. 登录鉴权（账号密码 + 官方 App 扫码） ────────────────────────
+    // ──────────────────────── 1. 登录鉴权（账号密码 + 多端口/重定向自动适配） ────────────────────────
     suspend fun login(cfg: FnAccountConfig): Result<FnAccountConfig> = withContext(Dispatchers.IO) {
         runCatching {
             val base = normalizeBaseUrl(cfg.hostUrl)
@@ -338,26 +408,44 @@ object FnApiClient {
                 put("username", cfg.username)
                 put("password", cfg.password)
             }
+            val uri = runCatching { URI(base) }.getOrNull()
+            val host = uri?.host.orEmpty()
+            val candidates = buildList {
+                add(base)
+                if (host.isNotBlank()) {
+                    listOf("http://$host:5666", "https://$host:5667", "http://$host:8005").forEach { c ->
+                        if (c != base) add(c)
+                    }
+                }
+            }
+
             var token = cfg.token
             var cookie = cfg.cookie
+            var finalBase = base
             var mediaOk = false
             var lastErr = ""
 
-            runCatching {
-                val (j, setCookie) = fnPost(cfg.copy(hostUrl = base), "/v/api/v1/login", payload)
-                if (setCookie.isNotBlank()) cookie = setCookie
-                val data = j.optJSONObject("data") ?: j
-                val t = data.optString("token").ifBlank { data.optString("access_token") }
-                if (t.isNotBlank()) token = t
-                mediaOk = token.isNotBlank() || cookie.isNotBlank() || j.optInt("code", -1) == 0
-            }.onFailure { lastErr = it.message ?: "登录失败" }
+            for (cand in candidates) {
+                runCatching {
+                    val (j, setCookie, resolvedBase) = fnPostRaw(cfg.copy(hostUrl = cand, token = ""), "/v/api/v1/login", payload)
+                    if (setCookie.isNotBlank()) cookie = setCookie
+                    val data = j.optJSONObject("data") ?: j
+                    val t = data.optString("token").ifBlank { data.optString("access_token") }
+                    if (t.isNotBlank()) {
+                        token = t
+                        finalBase = resolvedBase
+                        mediaOk = true
+                    }
+                }.onFailure { lastErr = it.message ?: "连接失败" }
+                if (mediaOk) break
+            }
 
-            val updated = cfg.copy(hostUrl = base, token = token, cookie = cookie)
+            val updated = cfg.copy(hostUrl = finalBase, token = token, cookie = cookie)
             if (mediaOk) return@runCatching updated
 
             // 兜底检查 WebDAV
             if (listWebDavDir(updated, "/").isSuccess) return@runCatching updated
-            error("登录失败：$lastErr")
+            error("登录失败：$lastErr（请核对飞牛账号密码，或确认飞牛影视服务端口 5666/5667/8005 已启动）")
         }
     }
 
@@ -452,10 +540,74 @@ object FnApiClient {
         }
     }
 
-    suspend fun fetchMediaItems(cfg: FnAccountConfig, libGuid: String = "", page: Int = 1, pageSize: Int = 60): Result<List<FnMediaItem>> =
+    suspend fun fetchMediaItems(
+        cfg: FnAccountConfig,
+        libGuid: String = "",
+        page: Int = 1,
+        pageSize: Int = 60,
+        fallbackLibGuids: List<String> = emptyList(),
+    ): Result<List<FnMediaItem>> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val base = normalizeBaseUrl(cfg.hostUrl)
+                fun parseItemsFrom(j: JSONObject): List<FnMediaItem> {
+                    val arr = j.optJSONObject("data")?.optJSONArray("list")
+                        ?: j.optJSONObject("data")?.optJSONArray("items")
+                        ?: j.optJSONArray("data")
+                        ?: JSONArray()
+                    val out = ArrayList<FnMediaItem>(arr.length())
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val guid = o.optString("guid").ifBlank { o.optString("id") }
+                        val title = o.optString("title").ifBlank { o.optString("tv_title") }.ifBlank { o.optString("name") }.ifBlank { "未命名影片" }
+                        val type = o.optString("type").ifBlank { "Movie" }
+                        val posterRaw = o.optString("poster").ifBlank { o.optString("posters") }.ifBlank { o.optString("cover") }
+                        val backdropRaw = o.optString("backdrop").ifBlank { o.optString("still_path") }.ifBlank { posterRaw }
+                        val year = o.optString("release_date").ifBlank { o.optString("air_date") }.take(4).ifBlank { o.optString("year") }
+                        val rating = o.optString("vote_average").ifBlank { o.optString("rating") }
+                        out += FnMediaItem(
+                            guid = guid,
+                            title = title,
+                            subtitle = listOfNotNull(
+                                year.takeIf { it.isNotBlank() },
+                                rating.takeIf { it.isNotBlank() && it != "0" && it != "0.0" }?.let { "★$it" },
+                                if (type.equals("TV", true) || type.equals("Season", true)) "剧集" else "电影",
+                            ).joinToString(" · "),
+                            type = type,
+                            posterUrl = resolveFnImageUrl(base, posterRaw),
+                            backdropUrl = resolveFnImageUrl(base, backdropRaw),
+                            rating = rating,
+                            year = year,
+                            overview = o.optString("overview").ifBlank { o.optString("description") },
+                            mediaGuid = o.optString("media_guid"),
+                        )
+                    }
+                    return out
+                }
+
+                // 若选择“全部影视”且已有媒体库列表，则依次拉取各媒体库并聚合（部分 fnOS 要求必传 parent_guid）
+                if (libGuid.isBlank() && fallbackLibGuids.isNotEmpty()) {
+                    val merged = mutableListOf<FnMediaItem>()
+                    var lastErr: Throwable? = null
+                    for (g in fallbackLibGuids.take(5)) {
+                        runCatching {
+                            val req = JSONObject().apply {
+                                put("parent_guid", g)
+                                put("ancestor_guid", g)
+                                put("exclude_folder", 1)
+                                put("sort_column", "sort_title")
+                                put("sort_type", "ASC")
+                                put("page", 1)
+                                put("page_size", 30)
+                            }
+                            val (j, _) = fnPost(cfg, "/v/api/v1/item/list", req)
+                            merged += parseItemsFrom(j)
+                        }.onFailure { lastErr = it }
+                    }
+                    if (merged.isNotEmpty()) return@runCatching merged.distinctBy { it.guid }
+                    if (lastErr != null) throw lastErr!!
+                }
+
                 val req = JSONObject().apply {
                     put("exclude_folder", 1)
                     put("sort_column", "sort_title")
@@ -468,38 +620,7 @@ object FnApiClient {
                     }
                 }
                 val (j, _) = fnPost(cfg, "/v/api/v1/item/list", req)
-                val arr = j.optJSONObject("data")?.optJSONArray("list")
-                    ?: j.optJSONObject("data")?.optJSONArray("items")
-                    ?: j.optJSONArray("data")
-                    ?: JSONArray()
-                val out = ArrayList<FnMediaItem>(arr.length())
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val guid = o.optString("guid").ifBlank { o.optString("id") }
-                    val title = o.optString("title").ifBlank { o.optString("tv_title") }.ifBlank { o.optString("name") }.ifBlank { "未命名影片" }
-                    val type = o.optString("type").ifBlank { "Movie" }
-                    val posterRaw = o.optString("poster").ifBlank { o.optString("posters") }.ifBlank { o.optString("cover") }
-                    val backdropRaw = o.optString("backdrop").ifBlank { o.optString("still_path") }.ifBlank { posterRaw }
-                    val year = o.optString("release_date").ifBlank { o.optString("air_date") }.take(4).ifBlank { o.optString("year") }
-                    val rating = o.optString("vote_average").ifBlank { o.optString("rating") }
-                    out += FnMediaItem(
-                        guid = guid,
-                        title = title,
-                        subtitle = listOfNotNull(
-                            year.takeIf { it.isNotBlank() },
-                            rating.takeIf { it.isNotBlank() && it != "0" && it != "0.0" }?.let { "★$it" },
-                            if (type.equals("TV", true) || type.equals("Season", true)) "剧集" else "电影",
-                        ).joinToString(" · "),
-                        type = type,
-                        posterUrl = resolveFnImageUrl(base, posterRaw),
-                        backdropUrl = resolveFnImageUrl(base, backdropRaw),
-                        rating = rating,
-                        year = year,
-                        overview = o.optString("overview").ifBlank { o.optString("description") },
-                        mediaGuid = o.optString("media_guid"),
-                    )
-                }
-                out
+                parseItemsFrom(j)
             }
         }
 

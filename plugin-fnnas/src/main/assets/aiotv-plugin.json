@@ -2,7 +2,7 @@
   "id": "com.aiotv.fnnas",
   "tabLabel": "飞牛",
   "entryClass": "com.aiotv.fnnas.FnNasPlugin",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "author": "Community",
   "description": "飞牛 fnOS 私有云大屏客户端：Authx签名直连影视/相册/缩略图文件、官方扫码与手机配网、全屏画廊切图轮播、蓝白/蓝黑透明沉浸双主题",
   "minApiVersion": 1
