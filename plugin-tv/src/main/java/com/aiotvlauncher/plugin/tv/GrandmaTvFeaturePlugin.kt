@@ -76,7 +76,7 @@ class GrandmaTvFeaturePlugin : AioFeaturePlugin {
 
     override val id: String = "official.tv"
     override val tabLabel: String = "电视"
-    override val version: String = "1.0.1"
+    override val version: String = "1.0.2"
     override val author: String = "AioTV Official"
     override val description: String =
         "极简大字央视/卫视直播（GrandmaTV 插件版）：进页自动隐藏导航栏全屏秒播、咪咕多路兜底防缓冲、上下键换台与退出恢复顶栏"
@@ -393,12 +393,31 @@ private class TvComposeViewHost(
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
             typeface = Typeface.DEFAULT_BOLD
         }
+        val idBtnShowNav = View.generateViewId()
+        val idBtnClose = View.generateViewId()
+        val idBtnStartup = View.generateViewId()
+        val idBtnQuality = View.generateViewId()
+        val idBtnFilter = View.generateViewId()
+        val idList = View.generateViewId()
+
         btnShowNav = makeActionButton("导航栏") {
             hideDrawer()
             GrandmaTvFeaturePlugin.setHostTopBarHiddenHold(false)
             host.returnToTopNav()
+        }.apply {
+            id = idBtnShowNav
+            nextFocusRightId = idBtnClose
+            nextFocusDownId = idBtnStartup
+            nextFocusUpId = idBtnShowNav
+            nextFocusLeftId = idBtnShowNav
         }
-        btnCloseDrawer = makeActionButton("关闭") { hideDrawer() }
+        btnCloseDrawer = makeActionButton("关闭") { hideDrawer() }.apply {
+            id = idBtnClose
+            nextFocusLeftId = idBtnShowNav
+            nextFocusDownId = idBtnFilter
+            nextFocusUpId = idBtnClose
+            nextFocusRightId = idBtnClose
+        }
         drawerHeader.addView(tvDrawerTitle, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         drawerHeader.addView(btnShowNav)
         drawerHeader.addView(
@@ -416,9 +435,27 @@ private class TvComposeViewHost(
         }
         btnSetCurrentStartup = makeActionButton("设为起播台") {
             currentChannel?.let { markAsStartupChannel(it) }
+        }.apply {
+            id = idBtnStartup
+            nextFocusUpId = idBtnShowNav
+            nextFocusDownId = idList
+            nextFocusRightId = idBtnQuality
+            nextFocusLeftId = idBtnStartup
         }
-        btnQuality = makeActionButton("1080P") { cycleQuality() }
-        btnFilter = makeActionButton("全部") { cycleGroupFilter() }
+        btnQuality = makeActionButton("1080P") { cycleQuality() }.apply {
+            id = idBtnQuality
+            nextFocusUpId = idBtnShowNav
+            nextFocusDownId = idList
+            nextFocusLeftId = idBtnStartup
+            nextFocusRightId = idBtnFilter
+        }
+        btnFilter = makeActionButton("全部") { cycleGroupFilter() }.apply {
+            id = idBtnFilter
+            nextFocusUpId = idBtnClose
+            nextFocusDownId = idList
+            nextFocusLeftId = idBtnQuality
+            nextFocusRightId = idBtnFilter
+        }
         actionRow.addView(btnSetCurrentStartup, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.3f))
         actionRow.addView(
             btnQuality,
@@ -439,6 +476,8 @@ private class TvComposeViewHost(
         drawerPanel.addView(hintBar)
 
         lvChannels = TvChannelComposeViewList(context).apply {
+            id = idList
+            nextFocusUpId = idBtnStartup
             divider = null
             dividerHeight = dp(6)
             isVerticalScrollBarEnabled = true
@@ -457,12 +496,23 @@ private class TvComposeViewHost(
                 true
             }
             setOnKeyListener { _, keyCode, event ->
-                if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                    val pos = selectedItemPosition
-                    val target = visibleChannels.getOrNull(pos)
-                    if (target != null) {
-                        markAsStartupChannel(target)
-                        return@setOnKeyListener true
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    when (keyCode) {
+                        KeyEvent.KEYCODE_DPAD_UP -> {
+                            // 第 0 项按上键：精准上移到抽屉顶部的「设为起播台」按钮，绝不逃逸到宿主导航栏
+                            if (selectedItemPosition <= 0) {
+                                btnSetCurrentStartup.requestFocus()
+                                return@setOnKeyListener true
+                            }
+                        }
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            val pos = selectedItemPosition
+                            val target = visibleChannels.getOrNull(pos)
+                            if (target != null) {
+                                markAsStartupChannel(target)
+                                return@setOnKeyListener true
+                            }
+                        }
                     }
                 }
                 false
@@ -975,9 +1025,60 @@ private class TvComposeViewHost(
                     }
                 }
             } else {
-                if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE || code == KeyEvent.KEYCODE_MENU) {
-                    hideDrawer()
-                    return true
+                when (code) {
+                    KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_MENU -> {
+                        hideDrawer()
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        val cur = findFocus()
+                        when (cur) {
+                            lvChannels -> {
+                                if (lvChannels.selectedItemPosition <= 0) {
+                                    btnSetCurrentStartup.requestFocusFromTouch()
+                                    btnSetCurrentStartup.requestFocus()
+                                    return true
+                                }
+                            }
+                            btnSetCurrentStartup, btnQuality -> {
+                                btnShowNav.requestFocusFromTouch()
+                                btnShowNav.requestFocus()
+                                return true
+                            }
+                            btnFilter -> {
+                                btnCloseDrawer.requestFocusFromTouch()
+                                btnCloseDrawer.requestFocus()
+                                return true
+                            }
+                            btnShowNav, btnCloseDrawer -> {
+                                // 顶行按钮按上键停在抽屉内，绝不冒泡触发宿主跳回顶栏
+                                return true
+                            }
+                        }
+                    }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        val cur = findFocus()
+                        when (cur) {
+                            btnShowNav -> {
+                                btnSetCurrentStartup.requestFocusFromTouch()
+                                btnSetCurrentStartup.requestFocus()
+                                return true
+                            }
+                            btnCloseDrawer -> {
+                                btnFilter.requestFocusFromTouch()
+                                btnFilter.requestFocus()
+                                return true
+                            }
+                            btnSetCurrentStartup, btnQuality, btnFilter -> {
+                                lvChannels.requestFocusFromTouch()
+                                lvChannels.requestFocus()
+                                if (visibleChannels.isNotEmpty() && lvChannels.selectedItemPosition < 0) {
+                                    lvChannels.setSelection(currentIndex.coerceIn(0, visibleChannels.lastIndex))
+                                }
+                                return true
+                            }
+                        }
+                    }
                 }
             }
         }

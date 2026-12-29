@@ -2,7 +2,7 @@
   "id": "official.tv",
   "name": "电视直播 (GrandmaTV)",
   "tabLabel": "电视",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "author": "AioTV Official",
   "description": "极简大字央视/卫视直播（GrandmaTV 插件版）：进页自动隐藏导航栏全屏秒播、咪咕多路兜底防缓冲、上下键换台与退出恢复顶栏",
   "entryClass": "com.aiotvlauncher.plugin.tv.GrandmaTvFeaturePlugin",
