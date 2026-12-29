@@ -1,0 +1,9 @@
+{
+  "id": "com.aiotv.fnnas",
+  "tabLabel": "飞牛",
+  "entryClass": "com.aiotv.fnnas.FnNasPlugin",
+  "version": "1.0.0",
+  "author": "Community",
+  "description": "飞牛 fnOS 私有云大屏客户端：自动扫描局域网飞牛设备、直连飞牛影视/相册/本地文件，支持蓝白日间与蓝黑夜间双主题",
+  "minApiVersion": 1
+}
