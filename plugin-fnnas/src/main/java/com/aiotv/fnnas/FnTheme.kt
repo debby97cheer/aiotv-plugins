@@ -35,6 +35,7 @@ data class FnPalette(
     val textPrimary: Int,
     val textSecondary: Int,
     val textOnPrimary: Int,
+    val textOnWallpaper: Int,
     val badgeBg: Int,
     val overlayScrim: Int,
     val dialogBg: Int,
@@ -57,6 +58,7 @@ object FnTheme {
         textPrimary = 0xFF0F172A.toInt(),
         textSecondary = 0xFF334155.toInt(),
         textOnPrimary = 0xFFFFFFFF.toInt(),
+        textOnWallpaper = 0xFFF8FAFC.toInt(),
         badgeBg = 0xDDE0EEFF.toInt(),
         overlayScrim = 0xB8081224.toInt(),
         dialogBg = 0xF7FFFFFF.toInt(),
@@ -78,6 +80,7 @@ object FnTheme {
         textPrimary = 0xFFF8FAFC.toInt(),
         textSecondary = 0xFFB0C4DE.toInt(),
         textOnPrimary = 0xFFFFFFFF.toInt(),
+        textOnWallpaper = 0xFFF8FAFC.toInt(),
         badgeBg = 0x551677FF.toInt(),
         overlayScrim = 0xCC040812.toInt(),
         dialogBg = 0xF20D1628.toInt(),
@@ -201,6 +204,14 @@ object FnTheme {
         this.text = text
         setTextColor(p.textSecondary)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
+    }
+
+    /** 画在透明壁纸底上的状态/路径文字，始终保持高对比度清晰可读。 */
+    fun makeWallpaperText(context: Context, p: FnPalette, text: String, sizeSp: Float = 13f): TextView = TextView(context).apply {
+        this.text = text
+        setTextColor(p.textOnWallpaper)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
+        typeface = Typeface.DEFAULT_BOLD
     }
 
     fun makeBadge(context: Context, p: FnPalette, text: String): TextView = TextView(context).apply {

@@ -41,7 +41,7 @@ class FnNasPlugin : AioFeaturePlugin {
 
     override val id: String = "com.aiotv.fnnas"
     override val tabLabel: String = "飞牛"
-    override val version: String = "1.1.0"
+    override val version: String = "1.1.1"
     override val author: String = "Community"
     override val description: String =
         "飞牛 fnOS 私有云大屏客户端：Authx签名直连影视/相册/缩略图文件、官方扫码与手机配网、全屏画廊切图轮播、蓝白/蓝黑透明沉浸双主题"
@@ -106,9 +106,13 @@ class FnNasPlugin : AioFeaturePlugin {
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         FnApiClient.ensureImageCache(host.isLowEndDevice)
 
-        isDarkMode = host.getPreference("fn_theme", "light") == "dark"
+        isDarkMode = host.getPreference("fn_theme", "dark") == "dark"
         palette = if (isDarkMode) FnTheme.DARK else FnTheme.LIGHT
         account = FnAccountConfig.fromJson(host.getPreference("fn_account", ""))
+        FnApiClient.onTokenRefreshed = { refreshed ->
+            account = refreshed
+            host.putPreference("fn_account", refreshed.toJson())
+        }
         currentSection = if (account.isConfigured) Section.MEDIA else Section.CONNECT
         if (filePathStack.isEmpty()) filePathStack.addLast("/")
         setHostTopBarHidden(false)
@@ -351,7 +355,7 @@ class FnNasPlugin : AioFeaturePlugin {
             ).apply { bottomMargin = FnTheme.dp(ctx, 10) }
         }
         val navUpId = activeNavButtonId()
-        val statusTv = FnTheme.makeSub(ctx, palette, "正在连接飞牛影视库...", 12.5f)
+        val statusTv = FnTheme.makeWallpaperText(ctx, palette, "正在连接飞牛影视库...", 13f)
         libBar.addView(statusTv)
         root.addView(libBar)
 
@@ -366,20 +370,20 @@ class FnNasPlugin : AioFeaturePlugin {
         fun loadItemsForLib(libGuid: String) {
             activeLibGuid = libGuid
             gridCol.removeAllViews()
-            gridCol.addView(FnTheme.makeSub(ctx, palette, "正在加载影视列表...", 13f))
+            gridCol.addView(FnTheme.makeWallpaperText(ctx, palette, "正在加载影视列表...", 13f))
             scope?.launch {
                 val res = FnApiClient.fetchMediaItems(account, libGuid)
                 gridCol.removeAllViews()
                 res.onSuccess { list ->
                     mediaItems = list
                     if (list.isEmpty()) {
-                        gridCol.addView(FnTheme.makeSub(ctx, palette, "当前媒体库暂无影片，可在飞牛影视后台添加媒体文件夹后刷新。", 13f))
+                        gridCol.addView(FnTheme.makeWallpaperText(ctx, palette, "当前媒体库暂无影片，可在飞牛影视后台添加媒体文件夹后刷新。", 13f))
                     } else {
                         val cards = list.map { buildPosterCard(ctx, it) }
                         addGridRows(ctx, gridCol, cards, cols, gapDp = 12)
                     }
                 }.onFailure { err ->
-                    gridCol.addView(FnTheme.makeSub(ctx, palette, "加载失败：${err.message}（请检查飞牛影视是否运行或重新登录）", 13f))
+                    gridCol.addView(FnTheme.makeWallpaperText(ctx, palette, "加载失败：${err.message}（请检查飞牛账号密码或飞牛影视服务）", 13f))
                 }
             }
         }
@@ -534,7 +538,7 @@ class FnNasPlugin : AioFeaturePlugin {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { bottomMargin = FnTheme.dp(ctx, 10) }
         }
-        albumBar.addView(FnTheme.makeSub(ctx, palette, "正在加载飞牛相册...", 12.5f))
+        albumBar.addView(FnTheme.makeWallpaperText(ctx, palette, "正在加载飞牛相册...", 13f))
         root.addView(albumBar)
 
         val scroll = ScrollView(ctx).apply {
@@ -545,25 +549,61 @@ class FnNasPlugin : AioFeaturePlugin {
         scroll.addView(gridCol)
         root.addView(scroll)
 
-        fun loadAlbum(index: Int) {
+        fun loadAlbum(index: Int, customDavPath: String? = null) {
             val album = albums.getOrNull(index) ?: return
             activeAlbumIndex = index
+            val effectiveAlbum = if (customDavPath != null) album.copy(davPath = customDavPath) else album
             gridCol.removeAllViews()
-            gridCol.addView(FnTheme.makeSub(ctx, palette, "正在加载「${album.name}」照片...", 13f))
+            gridCol.addView(FnTheme.makeWallpaperText(ctx, palette, "正在加载「${effectiveAlbum.name}」...", 13f))
             scope?.launch {
-                val res = FnApiClient.fetchAlbumPhotos(account, album)
+                if (effectiveAlbum.isWebDavFallback) {
+                    val dirRes = FnApiClient.listWebDavDir(account, effectiveAlbum.davPath)
+                    gridCol.removeAllViews()
+                    dirRes.onSuccess { entries ->
+                        val subDirs = entries.filter { it.isDir }
+                        val media = entries.filter { it.isImage || it.isVideo }.map { e ->
+                            FnPhotoItem(e.href, e.name, e.fullUrl, e.fullUrl, e.isVideo, e.lastModified)
+                        }
+                        albumPhotos = media
+                        val hdrs = FnApiClient.webDavAuthHeaders(account)
+                        val tiles = mutableListOf<View>()
+                        subDirs.forEach { d ->
+                            val dirCard = FnTheme.makeCard(ctx, palette, 12, focusable = true).apply {
+                                setOnClickListener { loadAlbum(index, customDavPath = d.href) }
+                            }
+                            dirCard.addView(FnTheme.makeBadge(ctx, palette, "子相册 / 文件夹"))
+                            dirCard.addView(FnTheme.makeTitle(ctx, palette, d.name, 14f).apply {
+                                maxLines = 2
+                                ellipsize = TextUtils.TruncateAt.END
+                                setPadding(0, FnTheme.dp(ctx, 8), 0, 0)
+                            })
+                            tiles += dirCard
+                        }
+                        media.forEachIndexed { idx, photo -> tiles += buildPhotoCard(ctx, photo, idx, media, hdrs) }
+                        if (tiles.isEmpty()) {
+                            gridCol.addView(FnTheme.makeWallpaperText(ctx, palette, "该目录下暂无图片或子相册。", 13f))
+                        } else {
+                            addGridRows(ctx, gridCol, tiles, cols, gapDp = 10)
+                        }
+                    }.onFailure { err ->
+                        gridCol.addView(FnTheme.makeWallpaperText(ctx, palette, "相册加载失败：${err.message}", 13f))
+                    }
+                    return@launch
+                }
+
+                val res = FnApiClient.fetchAlbumPhotos(account, effectiveAlbum)
                 gridCol.removeAllViews()
-                val hdrs = if (album.isWebDavFallback) FnApiClient.webDavAuthHeaders(account) else FnApiClient.authHeaders(account)
+                val hdrs = FnApiClient.authHeaders(account)
                 res.onSuccess { list ->
                     albumPhotos = list
                     if (list.isEmpty()) {
-                        gridCol.addView(FnTheme.makeSub(ctx, palette, "该相册/目录暂无图片或视频文件。", 13f))
+                        gridCol.addView(FnTheme.makeWallpaperText(ctx, palette, "该相册暂无图片或视频文件。", 13f))
                     } else {
                         val cards = list.mapIndexed { idx, photo -> buildPhotoCard(ctx, photo, idx, list, hdrs) }
                         addGridRows(ctx, gridCol, cards, cols, gapDp = 10)
                     }
                 }.onFailure { err ->
-                    gridCol.addView(FnTheme.makeSub(ctx, palette, "相册加载失败：${err.message}", 13f))
+                    gridCol.addView(FnTheme.makeWallpaperText(ctx, palette, "相册加载失败：${err.message}", 13f))
                 }
             }
         }
@@ -574,7 +614,7 @@ class FnNasPlugin : AioFeaturePlugin {
             res.onSuccess { list ->
                 albums = list
                 if (list.isEmpty()) {
-                    gridCol.addView(FnTheme.makeSub(ctx, palette, "未发现相册，请在飞牛相册创建相册或开启 WebDAV。", 13f))
+                    gridCol.addView(FnTheme.makeWallpaperText(ctx, palette, "未发现相册，请在飞牛相册创建相册或开启 WebDAV。", 13f))
                     return@onSuccess
                 }
                 list.take(6).forEachIndexed { idx, al ->
@@ -591,7 +631,7 @@ class FnNasPlugin : AioFeaturePlugin {
                 }
                 loadAlbum(activeAlbumIndex.coerceIn(0, list.lastIndex))
             }.onFailure { err ->
-                gridCol.addView(FnTheme.makeSub(ctx, palette, "相册读取失败：${err.message}", 13f))
+                gridCol.addView(FnTheme.makeWallpaperText(ctx, palette, "相册读取失败：${err.message}", 13f))
             }
         }
         return root
@@ -811,7 +851,7 @@ class FnNasPlugin : AioFeaturePlugin {
                 ).apply { marginEnd = FnTheme.dp(ctx, 10) }
             })
         }
-        topBar.addView(FnTheme.makeTitle(ctx, palette, "路径：$curPath", 14f).apply {
+        topBar.addView(FnTheme.makeWallpaperText(ctx, palette, "路径：$curPath", 14f).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.START
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -826,7 +866,7 @@ class FnNasPlugin : AioFeaturePlugin {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
         }
         val gridCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        gridCol.addView(FnTheme.makeSub(ctx, palette, "正在读取飞牛 WebDAV 目录 ${account.effectiveWebDavUrl()}$curPath ...", 13f))
+        gridCol.addView(FnTheme.makeWallpaperText(ctx, palette, "正在读取飞牛 WebDAV 目录 ${account.effectiveWebDavUrl()}$curPath ...", 13f))
         scroll.addView(gridCol)
         root.addView(scroll)
 
@@ -836,13 +876,13 @@ class FnNasPlugin : AioFeaturePlugin {
             res.onSuccess { entries ->
                 currentFiles = entries
                 if (entries.isEmpty()) {
-                    gridCol.addView(FnTheme.makeSub(ctx, palette, "当前文件夹为空。", 13f))
+                    gridCol.addView(FnTheme.makeWallpaperText(ctx, palette, "当前文件夹为空。", 13f))
                 } else {
                     val tiles = entries.map { buildFileTile(ctx, it, entries) }
                     addGridRows(ctx, gridCol, tiles, cols, gapDp = 10)
                 }
             }.onFailure { err ->
-                gridCol.addView(FnTheme.makeSub(ctx, palette, "目录读取失败：${err.message}\n提示：请在飞牛 fnOS「系统设置 → 文件共享协议」中开启 WebDAV（默认端口 5005）。", 13f))
+                gridCol.addView(FnTheme.makeWallpaperText(ctx, palette, "目录读取失败：${err.message}\n提示：请在飞牛 fnOS「系统设置 → 文件共享协议」中开启 WebDAV（默认端口 5005）。", 13f))
             }
         }
         return root
@@ -971,20 +1011,6 @@ class FnNasPlugin : AioFeaturePlugin {
         actRow.addView(FnTheme.makePillButton(ctx, palette, if (isScanningLan) "扫描中..." else "扫描局域网飞牛", active = true) {
             triggerLanScan(ctx)
         }.apply { nextFocusUpId = navUpId })
-        actRow.addView(FnTheme.makePillButton(ctx, palette, "官方App扫码登录") {
-            val targetHost = account.hostUrl.ifBlank { discoveredDevices.firstOrNull()?.baseUrl.orEmpty() }
-            if (targetHost.isBlank()) {
-                hostRef?.showToast("请先扫描发现飞牛设备，或在手动登录中填写主机地址")
-            } else {
-                openOfficialQrLoginDialog(ctx, targetHost)
-            }
-        }.apply {
-            nextFocusUpId = navUpId
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { marginStart = FnTheme.dp(ctx, 8) }
-        })
         actRow.addView(FnTheme.makePillButton(ctx, palette, "账号密码登录") {
             showManualLoginDialog(ctx, account.hostUrl, account.effectiveWebDavUrl())
         }.apply {
@@ -992,7 +1018,7 @@ class FnNasPlugin : AioFeaturePlugin {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { marginStart = FnTheme.dp(ctx, 8) }
+            ).apply { marginStart = FnTheme.dp(ctx, 10) }
         })
         if (account.isConfigured) {
             actRow.addView(FnTheme.makePillButton(ctx, palette, "退出登录") {

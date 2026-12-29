@@ -197,13 +197,22 @@ object FnApiClient {
         return "nonce=$nonce&timestamp=$ts&sign=${md5Hex(signStr)}"
     }
 
+    @Volatile
+    var onTokenRefreshed: ((FnAccountConfig) -> Unit)? = null
+
     private fun signedHeaders(cfg: FnAccountConfig, urlPath: String, bodyJson: String = ""): Map<String, String> {
         val map = LinkedHashMap<String, String>()
         map["User-Agent"] = "Mozilla/5.0 (Linux; Android TV) AioTV-FnNAS/1.1"
         map["Content-Type"] = "application/json"
         map["Authx"] = genFnAuthx(urlPath, bodyJson)
-        if (cfg.token.isNotBlank()) map["Authorization"] = cfg.token
-        if (cfg.cookie.isNotBlank()) map["Cookie"] = cfg.cookie
+        map["Authorization"] = cfg.token
+        val cookies = buildList {
+            if (cfg.cookie.isNotBlank()) add(cfg.cookie)
+            if (cfg.token.isNotBlank() && !cfg.cookie.contains("Trim-MC-token")) {
+                add("Trim-MC-token=${cfg.token}")
+            }
+        }.joinToString("; ")
+        if (cookies.isNotBlank()) map["Cookie"] = cookies
         return map
     }
 
@@ -211,7 +220,13 @@ object FnApiClient {
         val map = LinkedHashMap<String, String>()
         map["User-Agent"] = "Mozilla/5.0 (Linux; Android TV) AioTV-FnNAS/1.1"
         if (cfg.token.isNotBlank()) map["Authorization"] = cfg.token
-        if (cfg.cookie.isNotBlank()) map["Cookie"] = cfg.cookie
+        val cookies = buildList {
+            if (cfg.cookie.isNotBlank()) add(cfg.cookie)
+            if (cfg.token.isNotBlank() && !cfg.cookie.contains("Trim-MC-token")) {
+                add("Trim-MC-token=${cfg.token}")
+            }
+        }.joinToString("; ")
+        if (cookies.isNotBlank()) map["Cookie"] = cookies
         return map
     }
 
@@ -226,7 +241,30 @@ object FnApiClient {
         return map
     }
 
-    private fun fnGet(cfg: FnAccountConfig, path: String): JSONObject {
+    private fun ensureSignedLoginSync(cfg: FnAccountConfig): FnAccountConfig {
+        if (cfg.username.isBlank() || cfg.password.isBlank()) return cfg
+        val base = normalizeBaseUrl(cfg.hostUrl)
+        if (base.isBlank()) return cfg
+        val payload = JSONObject().apply {
+            put("app_name", "trimemedia-web")
+            put("username", cfg.username)
+            put("password", cfg.password)
+        }
+        return runCatching {
+            val (j, setCookie) = fnPostRaw(cfg.copy(hostUrl = base, token = ""), "/v/api/v1/login", payload)
+            val data = j.optJSONObject("data") ?: j
+            val t = data.optString("token").ifBlank { data.optString("access_token") }
+            val updated = cfg.copy(
+                hostUrl = base,
+                token = t.ifBlank { cfg.token },
+                cookie = setCookie.ifBlank { cfg.cookie },
+            )
+            if (updated.token.isNotBlank()) onTokenRefreshed?.invoke(updated)
+            updated
+        }.getOrDefault(cfg)
+    }
+
+    private fun fnGetRaw(cfg: FnAccountConfig, path: String): JSONObject {
         val base = normalizeBaseUrl(cfg.hostUrl)
         val rb = Request.Builder().url("$base$path").get()
         signedHeaders(cfg, path, "").forEach { (k, v) -> rb.header(k, v) }
@@ -240,10 +278,11 @@ object FnApiClient {
         }
     }
 
-    private fun fnPost(cfg: FnAccountConfig, path: String, payloadObj: JSONObject = JSONObject()): Pair<JSONObject, String> {
+    private fun fnPostRaw(cfg: FnAccountConfig, path: String, payloadObj: JSONObject = JSONObject()): Pair<JSONObject, String> {
         val base = normalizeBaseUrl(cfg.hostUrl)
-        if (!payloadObj.has("nonce")) payloadObj.put("nonce", randomNonce())
-        val bodyStr = payloadObj.toString()
+        val copy = JSONObject(payloadObj.toString())
+        if (!copy.has("nonce")) copy.put("nonce", randomNonce())
+        val bodyStr = copy.toString()
         val rb = Request.Builder().url("$base$path").post(bodyStr.toRequestBody(jsonMediaType))
         signedHeaders(cfg, path, bodyStr).forEach { (k, v) -> rb.header(k, v) }
         client.newCall(rb.build()).execute().use { resp ->
@@ -257,6 +296,35 @@ object FnApiClient {
             val code = j.optInt("code", 0)
             if (code != 0) error(j.optString("msg").ifBlank { "接口错误 code=$code" })
             return j to cookies
+        }
+    }
+
+    private fun fnGet(cfg: FnAccountConfig, path: String): JSONObject {
+        val cur = if (cfg.token.isBlank()) ensureSignedLoginSync(cfg) else cfg
+        return runCatching { fnGetRaw(cur, path) }.getOrElse { err ->
+            val msg = err.message.orEmpty()
+            if ((msg.contains("Auth", true) || msg.contains("401") || msg.contains("token", true)) &&
+                cur.username.isNotBlank() && cur.password.isNotBlank()
+            ) {
+                val refreshed = ensureSignedLoginSync(cur)
+                if (refreshed.token.isNotBlank()) return fnGetRaw(refreshed, path)
+            }
+            throw err
+        }
+    }
+
+    private fun fnPost(cfg: FnAccountConfig, path: String, payloadObj: JSONObject = JSONObject()): Pair<JSONObject, String> {
+        val cur = if (cfg.token.isBlank() && path != "/v/api/v1/login") ensureSignedLoginSync(cfg) else cfg
+        return runCatching { fnPostRaw(cur, path, payloadObj) }.getOrElse { err ->
+            val msg = err.message.orEmpty()
+            if (path != "/v/api/v1/login" &&
+                (msg.contains("Auth", true) || msg.contains("401") || msg.contains("token", true)) &&
+                cur.username.isNotBlank() && cur.password.isNotBlank()
+            ) {
+                val refreshed = ensureSignedLoginSync(cur)
+                if (refreshed.token.isNotBlank()) return fnPostRaw(refreshed, path, payloadObj)
+            }
+            throw err
         }
     }
 
@@ -503,12 +571,12 @@ object FnApiClient {
             }
         }
 
-    // ──────────────────────── 3. 飞牛相册（原生 API + WebDAV 2 层深度照片目录发现） ────────────────────────
+    // ──────────────────────── 3. 飞牛相册（原生 API + WebDAV 秒开兜底，不做阻塞深层遍历） ────────────────────────
     suspend fun fetchAlbums(cfg: FnAccountConfig): Result<List<FnAlbum>> = withContext(Dispatchers.IO) {
         val base = normalizeBaseUrl(cfg.hostUrl)
-        // 1. 尝试飞牛相册原生 API（带签名与 Cookie）
+        // 1. 快速尝试飞牛相册原生 API
         val native = runCatching {
-            val j = fnGet(cfg, "/p/api/v1/album/list")
+            val j = fnGetRaw(cfg, "/p/api/v1/album/list")
             val arr = j.optJSONArray("data")
                 ?: j.optJSONObject("data")?.optJSONArray("list")
                 ?: JSONArray()
@@ -525,46 +593,24 @@ object FnApiClient {
         }.getOrNull()
         if (!native.isNullOrEmpty()) return@withContext Result.success(native)
 
-        // 2. 自动通过 WebDAV 探测包含照片的目录（扫描根目录 + 2 层子目录，优先匹配 Photos/DCIM/相册）
+        // 2. WebDAV 秒开兜底：仅请求 1 次根目录 PROPFIND，优先把 Photos/相册/DCIM 排在最前
         val davRoot = listWebDavDir(cfg, "/")
         if (davRoot.isSuccess) {
             val rootEntries = davRoot.getOrDefault(emptyList())
             val foundAlbums = mutableListOf<FnAlbum>()
-
-            val rootPhotos = rootEntries.count { it.isImage || it.isVideo }
-            if (rootPhotos > 0) {
-                foundAlbums += FnAlbum("dav:/", "根目录照片", rootPhotos, "", true, "/")
-            }
-
             val topDirs = rootEntries.filter { it.isDir }.sortedByDescending {
                 val n = it.name.lowercase(Locale.ROOT)
                 n.contains("photo") || n.contains("相册") || n.contains("dcim") || n.contains("pic") || n.contains("图")
             }
-
-            for (dir in topDirs.take(10)) {
-                val sub = listWebDavDir(cfg, dir.href).getOrDefault(emptyList())
-                val directMedia = sub.count { it.isImage || it.isVideo }
-                if (directMedia > 0) {
-                    foundAlbums += FnAlbum("dav:${dir.href}", dir.name, directMedia, "", true, dir.href)
-                }
-                // 往下再扫一层子文件夹（例如 /Photos/2026旅行/）
-                for (childDir in sub.filter { it.isDir }.take(6)) {
-                    val sub2 = listWebDavDir(cfg, childDir.href).getOrDefault(emptyList())
-                    val c2 = sub2.count { it.isImage || it.isVideo }
-                    if (c2 > 0) {
-                        foundAlbums += FnAlbum("dav:${childDir.href}", "${dir.name}/${childDir.name}", c2, "", true, childDir.href)
-                    }
-                }
+            topDirs.forEach { d ->
+                foundAlbums += FnAlbum("dav:${d.href}", d.name, 0, "", true, d.href)
             }
-            // 若还没扫到有图片的目录，也把根目录文件夹列出来供手动浏览
-            if (foundAlbums.isEmpty()) {
-                topDirs.forEach { d ->
-                    foundAlbums += FnAlbum("dav:${d.href}", d.name, 0, "", true, d.href)
-                }
+            if (rootEntries.any { it.isImage || it.isVideo } || foundAlbums.isEmpty()) {
+                foundAlbums.add(0, FnAlbum("dav:/", "全部照片(根目录)", rootEntries.count { it.isImage || it.isVideo }, "", true, "/"))
             }
             return@withContext Result.success(foundAlbums)
         }
-        Result.failure(IllegalStateException("无法连接飞牛相册，请在飞牛开启 WebDAV（默认 5005 端口）或检查登录状态"))
+        Result.failure(IllegalStateException("相册读取失败：${davRoot.exceptionOrNull()?.message ?: "请检查飞牛 WebDAV 是否开启"}"))
     }
 
     suspend fun fetchAlbumPhotos(cfg: FnAccountConfig, album: FnAlbum): Result<List<FnPhotoItem>> = withContext(Dispatchers.IO) {
