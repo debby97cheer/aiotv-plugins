@@ -1,4 +1,4 @@
-# AioTVLauncher Official Plugins
+﻿# AioTVLauncher Official Plugins
 
 AioTVLauncher（开源极简底座版）官方扩展功能插件仓库。
 
@@ -233,7 +233,9 @@ gradle :plugin-demo:assembleRelease --no-daemon
 
 ---
 
-### 6. 在线插件仓库清单协议（`registry.json`）
+### 6. 在线插件仓库清单协议（`registry.json`）与全 GitHub 社区自动发现
+
+AioTVLauncher（v1.3.15+）支持全 GitHub 自动发现：开发者只需将公开仓库命名为 `aiotv-plugin-xxx` / `aiotv-plugins-xxx`（或添加 `aiotv-plugin` Topic 标签）并在 Release 上传含 `assets/aiotv-plugin.json` 的插件包，无需提 PR，所有用户在 App 内点击「发现社区插件」或直接粘贴 GitHub 仓库/Release 链接即可自动走国内镜像识别安装与追更。
 
 社区开发者可托管自己的插件仓库（GitHub 或任意 HTTPS 静态站点），并在 App 内「插件仓库地址」中填入 `registry.json` URL。宿主自动支持 GitHub 直连与国内多镜像加速，并强制校验 `sha256`：
 
