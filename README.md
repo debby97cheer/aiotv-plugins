@@ -20,7 +20,7 @@ AioTVLauncher（开源极简底座版）官方扩展功能插件仓库。
 | 阅读 | `official.reader` | v1.0.0 | 阅读 | Legado 书源、本地 TXT / EPUB / CBZ 漫画阅读 |
 | 壁纸 | `official.wallpaper` | v1.3.2 | 工具 | 国内直连4K（10大分类）、必应4K历史、Wallhaven、Pixiv与动态视频壁纸，16路高并发+磁盘缓存秒开出图、支持长按收藏★与一键设动态桌面 |
 | 资源库 | `official.ltx` | v1.0.2 | 扩展 | 原生遥控器资源库目录，点击海报自动以番号并发搜索扩展片源与 WeBox 脚本一键直连播放 |
-| KTV | `official.ktv` | v1.0.5 | 影音 | 全内嵌家庭 KTV 点歌台（AURORA KTV）：C++低延迟混响、USB/手机当麦、扫码点歌、录音试听导出与全屏MV控制（需主壳 v1.3.12+） |
+| KTV | `official.ktv` | v1.0.6 | 影音 | 全内嵌家庭 KTV 点歌台（AURORA KTV）：C++低延迟混响、USB/手机当麦、扫码点歌、录音试听导出与全屏MV控制（需主壳 v1.3.12+） |
 | 电视 | `official.tv` | v1.0.3 | 直播 | 极简大字央视/卫视直播（GrandmaTV 插件版）：进页自动隐藏导航栏全屏秒播、SurfaceView 硬件直出、咪咕多路兜底、抽屉自动避让顶栏与退出恢复导航（需主壳 v1.3.13+） |
 
 ---
