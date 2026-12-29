@@ -138,7 +138,10 @@ private fun todayWeekday(): Int {
  * 与基于 girigiri / 采集站的双源流式选集播放。
  */
 @Composable
-fun AnimeScreen(modifier: Modifier = Modifier) {
+fun AnimeScreen(
+    modifier: Modifier = Modifier,
+    registerBackHandler: ((() -> Boolean) -> Unit) = {},
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val pagePad = Metrics.pagePad()
@@ -187,8 +190,27 @@ fun AnimeScreen(modifier: Modifier = Modifier) {
     var customPluginInputOpen by remember { mutableStateOf(false) }
     var mirrorInputOpen by remember { mutableStateOf(false) }
 
+    // 桥接给宿主 FeaturePluginHostView.onBackPressed()：详情页与输入弹窗打开时按实体返回键直接关闭，不再无响应
+    DisposableEffect(Unit) {
+        registerBackHandler {
+            when {
+                searchInputOpen -> { searchInputOpen = false; true }
+                customPluginInputOpen -> { customPluginInputOpen = false; true }
+                mirrorInputOpen -> { mirrorInputOpen = false; true }
+                detailSubjectId != null -> {
+                    detailSubjectId = null
+                    detailSeedSubject = null
+                    true
+                }
+                else -> false
+            }
+        }
+        onDispose { registerBackHandler { false } }
+    }
+
     BackHandler(enabled = detailSubjectId != null) {
         detailSubjectId = null
+        detailSeedSubject = null
     }
 
     suspend fun loadRecommend(reset: Boolean = false) {
@@ -258,6 +280,16 @@ fun AnimeScreen(modifier: Modifier = Modifier) {
 
     val lowEnd = remember(context) { com.aiotvlauncher.data.tmdb.Images.isLowEnd(context) }
     val firstTabFocus = remember { FocusRequester() }
+    var hadDetailOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(detailSubjectId) {
+        if (detailSubjectId != null) {
+            hadDetailOpen = true
+        } else if (hadDetailOpen) {
+            // 从详情页返回动漫首页（无论是实体返回键还是点「‹ 返回」按钮）后，主动把焦点还给首页左侧首项，彻底消除失焦
+            delay(80L)
+            runCatching { firstTabFocus.requestFocus() }
+        }
+    }
     val detailFirstFocus = remember { FocusRequester() }
     val contentFirstFocus = remember { FocusRequester() }
     DisposableEffect(detailSubjectId) {
@@ -1561,7 +1593,7 @@ private fun AnimeDetailView(
                 resolvingSource = true
                 playLines = emptyList()
                 selectedLineIdx = 0
-                val finalLines = AnimeSourceEngine.resolveLines(seed) { partial ->
+                val finalLines = com.aiotvlauncher.plugin.anime.PluginAnimeSources.resolveAllLines(context, seed) { partial ->
                     if (partial.isNotEmpty()) {
                         playLines = partial
                         resolvingSource = false
@@ -1581,7 +1613,7 @@ private fun AnimeDetailView(
                 resolvingSource = true
                 playLines = emptyList()
                 selectedLineIdx = 0
-                val finalLines = AnimeSourceEngine.resolveLines(d.subject) { partial ->
+                val finalLines = com.aiotvlauncher.plugin.anime.PluginAnimeSources.resolveAllLines(context, d.subject) { partial ->
                     if (partial.isNotEmpty()) {
                         playLines = partial
                         resolvingSource = false
@@ -1884,7 +1916,7 @@ private fun AnimeDetailView(
                                         resolvingSource = true
                                         playLines = emptyList()
                                         selectedLineIdx = 0
-                                        val finalLines = AnimeSourceEngine.resolveLines(d.subject) { partial ->
+                                        val finalLines = com.aiotvlauncher.plugin.anime.PluginAnimeSources.resolveAllLines(context, d.subject) { partial ->
                                             if (partial.isNotEmpty()) {
                                                 playLines = partial
                                                 resolvingSource = false

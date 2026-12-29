@@ -9,7 +9,7 @@ AioTVLauncher（开源极简底座版）官方扩展功能插件仓库。
 | 顶栏名称 | 插件 ID | 当前版本 | 分类 | 功能简介 |
 | :--- | :--- | :--- | :--- | :--- |
 | 商店 | `official.store` | v1.0.0 | 应用 | Open Shelf 开源应用商店 |
-| 动漫 | `official.anime` | v1.0.0 | 影音 | Bangumi 番剧目录、追番时间表与多源看番 |
+| 动漫 | `official.anime` | v1.0.1 | 影音 | Bangumi 番剧目录、追番时间表与多源看番 |
 | 直播 | `official.live` | v1.0.0 | 直播 | M3U/TXT 电视直播源、自定义 UA 与后台测速 |
 | 音乐 | `official.music` | v1.0.0 | 影音 | 沉浸歌词、动态封面、多音源与锁屏播放 |
 | B站 | `official.bili` | v1.0.0 | 社区 | 哔哩哔哩热门分区、弹幕与高清直连播放 |
