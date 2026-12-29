@@ -184,6 +184,20 @@
                         "sizeBytes":  28786617,
                         "sha256":  "fd1d24e0559adf1d833465597eb4d24a27371847f53ceea96ef337c2cd3efaa9",
                         "minApiVersion":  1
+                    },
+                    {
+                        "id":  "official.tv",
+                        "name":  "电视直播 (GrandmaTV)",
+                        "tabLabel":  "电视",
+                        "category":  "直播",
+                        "version":  "1.0.0",
+                        "author":  "AioTV Official",
+                        "description":  "极简大字央视/卫视直播（GrandmaTV 插件版）：进页自动隐藏导航栏全屏秒播、咪咕多路兜底防缓冲、上下键换台与退出恢复顶栏",
+                        "apkFile":  "aiotv-plugin-tv-v1.0.0.apk",
+                        "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-tv-v1.0.0.apk",
+                        "sizeBytes":  741062,
+                        "sha256":  "99840faf4c4f66a1b7d50e61fc57739c065677abd5d05cf63444ebcf892da61f",
+                        "minApiVersion":  1
                     }
                 ]
 }
