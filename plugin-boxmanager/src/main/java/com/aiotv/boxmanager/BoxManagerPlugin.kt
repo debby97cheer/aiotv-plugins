@@ -5,9 +5,9 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Environment
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
-import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -27,24 +27,25 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 
 /**
- * AioTVLauncher 万能导源 & 盒子管家插件入口。
+ * AioTVLauncher 万能导源 & 盒子管家插件（v1.1.0）。
  *
- * 四大核心板块：
- * 1. 万能导源：支持 11 类源与嵌套 ZIP 压缩包自动识别分发、手机扫码上传、剪贴板一键导入、Download 目录扫描；
- * 2. 盒子状态：实时显示 CPU 型号/主频、内存占用、存储空间、实时上下行网速、Wi-Fi 名称与局域网 IP；
- * 3. 应用管理：用户/系统应用列表、启动、详情、卸载、导出 APK 到快传目录；
- * 4. 局域网快传：手机扫码传任意文件/APK 到电视、电视端一键安装 APK / 一键导源 / 删除文件。
+ * - 全透明沉浸背景，与宿主全局壁纸浑然一体；
+ * - 接入宿主 ShellChrome：焦点下移浏览内容时自动隐藏顶栏，回到子导航行或按 ↑ 时丝滑恢复顶栏；
+ * - 盒子状态 3 列可聚焦仪表盘 + 一键清理运行内存 / 清理缓存垃圾 / 清理残留 APK；
+ * - 应用管理 3 列紧凑卡片网格（支持按大小/名称排序、打开/详情/导出APK/卸载）；
+ * - 万能导源（11 类源 + 多层嵌套 ZIP）与局域网跨屏快传。
  */
 class BoxManagerPlugin : AioFeaturePlugin {
 
     override val id: String = "com.aiotv.boxmanager"
     override val tabLabel: String = "管家"
-    override val version: String = "1.0.0"
+    override val version: String = "1.1.0"
     override val author: String = "Community"
     override val description: String =
-        "局域网跨屏快传、11类全能自动导源（支持ZIP压缩包递归识别）、盒子硬件监控与本机应用管理"
+        "透明沉浸大屏管家：局域网快传、11类全能导源（ZIP递归）、3列硬件仪表盘、一键清内存/缓存/垃圾与多列应用管理"
 
     private enum class Section(val title: String) {
         IMPORT("万能导源"),
@@ -67,22 +68,29 @@ class BoxManagerPlugin : AioFeaturePlugin {
     private var currentSection: Section = Section.IMPORT
 
     private var lastImportLog: String = "等待导源：手机扫码上传 ZIP 压缩包 / 源文件，或点击右侧按钮一键扫描。"
+    private var lastCleanHint: String = "提示：点击上方优化按钮可一键释放后台内存、清理缓存垃圾或删除残留 APK。"
     private var showSystemApps: Boolean = false
-    private var cachedApps: List<InstalledAppItem> = emptyList()
+    private var sortAppsBySize: Boolean = false
 
-    // 状态页动态刷新视图引用
     private var statusWidgets: StatusWidgets? = null
     private var importLogView: TextView? = null
+    private var cleanHintView: TextView? = null
 
     private data class StatusWidgets(
-        val tvDevice: TextView,
-        val tvCpu: TextView,
-        val tvMem: TextView,
+        val tvDeviceMain: TextView,
+        val tvDeviceSub: TextView,
+        val tvCpuMain: TextView,
+        val tvCpuSub: TextView,
+        val tvMemMain: TextView,
+        val tvMemSub: TextView,
         val memBarHolder: FrameLayout,
-        val tvStorage: TextView,
-        val storageBarHolder: FrameLayout,
-        val tvSpeed: TextView,
-        val tvNet: TextView,
+        val tvStorMain: TextView,
+        val tvStorSub: TextView,
+        val storBarHolder: FrameLayout,
+        val tvSpeedMain: TextView,
+        val tvSpeedSub: TextView,
+        val tvNetMain: TextView,
+        val tvNetSub: TextView,
     )
 
     override fun createView(context: Context, host: AioHostContext): View {
@@ -90,8 +98,8 @@ class BoxManagerPlugin : AioFeaturePlugin {
         hostRef = host
         scope?.cancel()
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        setHostTopBarHidden(false)
 
-        // 启动局域网跨屏快传与本地环回服务
         if (server == null) {
             server = LanTransferServer(
                 context = context.applicationContext,
@@ -111,8 +119,9 @@ class BoxManagerPlugin : AioFeaturePlugin {
             ).apply { start() }
         }
 
+        // 全透明根容器，与宿主壁纸/渐变背景保持完全统一
         val frame = FrameLayout(context).apply {
-            setBackgroundColor(UiKit.BG_ROOT)
+            setBackgroundColor(Color.TRANSPARENT)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -122,8 +131,8 @@ class BoxManagerPlugin : AioFeaturePlugin {
 
         val mainCol = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            val padH = UiKit.dp(context, if (host.isCompactUi) 12 else 24)
-            val padV = UiKit.dp(context, if (host.isCompactUi) 10 else 16)
+            val padH = UiKit.dp(context, if (host.isCompactUi) 12 else 28)
+            val padV = UiKit.dp(context, if (host.isCompactUi) 8 else 14)
             setPadding(padH, padV, padH, padV)
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -131,14 +140,14 @@ class BoxManagerPlugin : AioFeaturePlugin {
             )
         }
 
-        // 顶部子导航栏
+        // 顶部子导航栏（聚焦到此行时自动恢复显示宿主顶栏）
         val navRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { bottomMargin = UiKit.dp(context, 14) }
+            ).apply { bottomMargin = UiKit.dp(context, 12) }
         }
 
         Section.values().forEachIndexed { idx, sec ->
@@ -146,7 +155,11 @@ class BoxManagerPlugin : AioFeaturePlugin {
                 context = context,
                 text = sec.title,
                 primary = sec == currentSection,
-                onUpToTopNav = { host.returnToTopNav() },
+                onUpToTopNav = {
+                    setHostTopBarHidden(false)
+                    host.returnToTopNav()
+                },
+                onFocusGained = { setHostTopBarHidden(false) },
                 onClick = { switchSection(sec) },
             ).apply {
                 layoutParams = LinearLayout.LayoutParams(
@@ -158,15 +171,19 @@ class BoxManagerPlugin : AioFeaturePlugin {
             navRow.addView(btn)
         }
 
-        val serverBadge = TextView(context).apply {
-            val url = currentServerUrl()
-            text = "跨屏地址：$url"
-            setTextColor(UiKit.ACCENT)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        if (!host.isCompactUi) {
+            val serverBadge = TextView(context).apply {
+                text = "快传：${currentServerUrl()}"
+                setTextColor(UiKit.ACCENT)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                setPadding(UiKit.dp(context, 12), 0, UiKit.dp(context, 4), 0)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            navRow.addView(serverBadge)
         }
-        if (!host.isCompactUi) navRow.addView(serverBadge)
         mainCol.addView(navRow)
 
         val content = FrameLayout(context).apply {
@@ -180,9 +197,8 @@ class BoxManagerPlugin : AioFeaturePlugin {
         mainCol.addView(content)
         frame.addView(mainCol)
 
-        // 二级弹窗遮罩层
         val overlay = FrameLayout(context).apply {
-            setBackgroundColor(0xCC060910.toInt())
+            setBackgroundColor(UiKit.BG_OVERLAY)
             visibility = View.GONE
             isClickable = true
             layoutParams = FrameLayout.LayoutParams(
@@ -204,10 +220,12 @@ class BoxManagerPlugin : AioFeaturePlugin {
             ov.visibility = View.GONE
             return true
         }
+        setHostTopBarHidden(false)
         return false
     }
 
     override fun onDestroy() {
+        setHostTopBarHidden(false)
         monitorJob?.cancel()
         monitorJob = null
         scope?.cancel()
@@ -216,6 +234,7 @@ class BoxManagerPlugin : AioFeaturePlugin {
         server = null
         statusWidgets = null
         importLogView = null
+        cleanHintView = null
         rootFrame = null
         contentContainer = null
         overlayContainer = null
@@ -234,7 +253,7 @@ class BoxManagerPlugin : AioFeaturePlugin {
         tabButtons.forEach { (s, btn) ->
             btn.background = UiKit.focusableBg(
                 ctx,
-                normalColor = if (s == sec) 0xFF1B5BB8.toInt() else UiKit.BG_CARD_ALT,
+                normalColor = if (s == sec) UiKit.ACCENT_PRIMARY else UiKit.BG_CARD_ALT,
                 focusedColor = if (s == sec) UiKit.ACCENT else UiKit.BG_FOCUS,
                 radiusDp = 10,
             )
@@ -248,6 +267,7 @@ class BoxManagerPlugin : AioFeaturePlugin {
         monitorJob?.cancel()
         statusWidgets = null
         importLogView = null
+        cleanHintView = null
         container.removeAllViews()
 
         val view = when (sec) {
@@ -271,40 +291,38 @@ class BoxManagerPlugin : AioFeaturePlugin {
             )
         }
 
-        // 左侧二维码卡片
-        val qrCard = UiKit.makeCard(ctx, 16).apply {
+        val qrCard = UiKit.makeCard(ctx, 16, focusable = true).apply {
             gravity = Gravity.CENTER_HORIZONTAL
+            setOnFocusChangeListener { _, hasFocus -> if (hasFocus) setHostTopBarHidden(true) }
             layoutParams = if (compact) {
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
                     .apply { bottomMargin = UiKit.dp(ctx, 12) }
             } else {
-                LinearLayout.LayoutParams(UiKit.dp(ctx, 290), LinearLayout.LayoutParams.WRAP_CONTENT)
-                    .apply { marginEnd = UiKit.dp(ctx, 16) }
+                LinearLayout.LayoutParams(UiKit.dp(ctx, 280), LinearLayout.LayoutParams.WRAP_CONTENT)
+                    .apply { marginEnd = UiKit.dp(ctx, 14) }
             }
         }
         val url = currentServerUrl()
-        qrCard.addView(UiKit.makeTitle(ctx, "手机扫码 · 万能导源", 16f))
-        qrCard.addView(UiKit.makeSubtitle(ctx, "支持含多层文件夹的 ZIP 压缩包与全部 11 类源自动识别", 12f).apply {
+        qrCard.addView(UiKit.makeTitle(ctx, "手机扫码 · 万能导源", 15.5f))
+        qrCard.addView(UiKit.makeSubtitle(ctx, "支持多层文件夹 ZIP 压缩包与全部 11 类源自动识别", 12f).apply {
             setPadding(0, UiKit.dp(ctx, 6), 0, UiKit.dp(ctx, 12))
             gravity = Gravity.CENTER
         })
-        val qrView = ImageView(ctx).apply {
-            val sizePx = UiKit.dp(ctx, if (compact) 180 else 210)
+        val sizePx = UiKit.dp(ctx, if (compact) 170 else 200)
+        qrCard.addView(ImageView(ctx).apply {
             layoutParams = LinearLayout.LayoutParams(sizePx, sizePx)
             setImageBitmap(QrBitmapGenerator.generate(url, sizePx))
-        }
-        qrCard.addView(qrView)
+        })
         qrCard.addView(TextView(ctx).apply {
             text = url
             setTextColor(UiKit.ACCENT)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             typeface = Typeface.MONOSPACE
             gravity = Gravity.CENTER
             setPadding(0, UiKit.dp(ctx, 10), 0, 0)
         })
         wrapper.addView(qrCard)
 
-        // 右侧快捷操作 + 导源报告
         val rightCol = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = if (compact) {
@@ -324,16 +342,16 @@ class BoxManagerPlugin : AioFeaturePlugin {
         actionCard.addView(
             UiKit.makeSubtitle(
                 ctx,
-                "覆盖：TVBox 影视、苹果CMS、M3U/TXT 直播、WeBox、扩展仓库、Zangetsu、短剧、洛雪音乐/音频、Legado/本地书漫、AioTV 插件、全量 ZIP 包",
+                "覆盖：TVBox 影视、苹果CMS、M3U/TXT 直播、WeBox、扩展仓库、Zangetsu、短剧/Quange、洛雪音乐/音频、动漫规则、Legado/本地书漫、AioTV 插件",
                 12f,
             ).apply { setPadding(0, UiKit.dp(ctx, 4), 0, UiKit.dp(ctx, 10)) }
         )
 
         val btnRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-        btnRow.addView(UiKit.makeButton(ctx, "剪贴板一键导源", primary = true) {
+        btnRow.addView(UiKit.makeButton(ctx, "剪贴板一键导源", primary = true, onFocusGained = { setHostTopBarHidden(true) }) {
             importFromClipboard(ctx)
         })
-        btnRow.addView(UiKit.makeButton(ctx, "扫描 Download 目录") {
+        btnRow.addView(UiKit.makeButton(ctx, "扫描 Download 目录", onFocusGained = { setHostTopBarHidden(true) }) {
             showLocalScanPicker(ctx)
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -344,12 +362,14 @@ class BoxManagerPlugin : AioFeaturePlugin {
         actionCard.addView(btnRow)
         rightCol.addView(actionCard)
 
-        val logCard = UiKit.makeCard(ctx, 14)
+        val logCard = UiKit.makeCard(ctx, 14, focusable = true).apply {
+            setOnFocusChangeListener { _, hasFocus -> if (hasFocus) setHostTopBarHidden(true) }
+        }
         logCard.addView(UiKit.makeTitle(ctx, "导源识别与分发报告", 15f))
         val tvLog = TextView(ctx).apply {
             text = lastImportLog
             setTextColor(UiKit.TEXT_PRIMARY)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.MONOSPACE
             setPadding(0, UiKit.dp(ctx, 8), 0, 0)
             setLineSpacing(UiKit.dp(ctx, 3).toFloat(), 1f)
@@ -431,43 +451,131 @@ class BoxManagerPlugin : AioFeaturePlugin {
         return sb.toString().trimEnd()
     }
 
-    // ──────────────────────── 2. 盒子实时状态面板 ────────────────────────
+    // ──────────────────────── 2. 盒子实时状态与一键优化（3列网格） ────────────────────────
     private fun buildStatusView(ctx: Context): View {
+        val compact = hostRef?.isCompactUi == true
+        val cols = if (compact) 2 else 3
         val scroll = ScrollView(ctx)
-        val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        val rootCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
 
-        fun metricCard(title: String): Pair<LinearLayout, TextView> {
-            val card = UiKit.makeCard(ctx, 14).apply {
+        // 顶部一键优化操作栏
+        val toolCard = UiKit.makeCard(ctx, 12).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = UiKit.dp(ctx, 12) }
+        }
+        val toolRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        fun toolBtn(label: String, primary: Boolean = false, action: suspend () -> CleanResult): TextView =
+            UiKit.makeButton(ctx, label, primary = primary, onFocusGained = { setHostTopBarHidden(true) }) {
+                cleanHintView?.text = "正在执行「$label」..."
+                scope?.launch {
+                    val res = withContext(Dispatchers.IO) { action() }
+                    lastCleanHint = "${res.title}：${res.detail}"
+                    cleanHintView?.text = lastCleanHint
+                    hostRef?.showToast("${res.title}（释放 ${DeviceMonitor.formatBytes(res.freedBytes)}）")
+                }
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+
+        val b1 = toolBtn("一键加速（清内存）", primary = true) { SystemCleaner.cleanMemory(ctx.applicationContext) }
+        val b2 = toolBtn("清理缓存垃圾") { SystemCleaner.cleanJunkAndTempFiles(ctx.applicationContext) }.apply {
+            (layoutParams as LinearLayout.LayoutParams).marginStart = UiKit.dp(ctx, 8)
+        }
+        val b3 = toolBtn("清理残留 APK") { SystemCleaner.cleanResidualApks(ctx.applicationContext) }.apply {
+            (layoutParams as LinearLayout.LayoutParams).marginStart = UiKit.dp(ctx, 8)
+        }
+        val b4 = toolBtn("全套深度优化") {
+            val r1 = SystemCleaner.cleanMemory(ctx.applicationContext)
+            val r2 = SystemCleaner.cleanJunkAndTempFiles(ctx.applicationContext)
+            CleanResult(
+                title = "深度优化完成",
+                freedBytes = r1.freedBytes + r2.freedBytes,
+                count = r1.count + r2.count,
+                detail = "释放后台 ${r1.count} 个 + 清理垃圾 ${r2.count} 项，共腾出 ${DeviceMonitor.formatBytes(r1.freedBytes + r2.freedBytes)}",
+            )
+        }.apply {
+            (layoutParams as LinearLayout.LayoutParams).marginStart = UiKit.dp(ctx, 8)
+        }
+        toolRow.addView(b1)
+        toolRow.addView(b2)
+        if (!compact) {
+            toolRow.addView(b3)
+            toolRow.addView(b4)
+        }
+        toolCard.addView(toolRow)
+        if (compact) {
+            val row2 = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply { bottomMargin = UiKit.dp(ctx, 12) }
+                ).apply { topMargin = UiKit.dp(ctx, 8) }
             }
-            card.addView(UiKit.makeSubtitle(ctx, title, 12f))
-            val valueTv = UiKit.makeTitle(ctx, "采集中...", 16f).apply {
-                setPadding(0, UiKit.dp(ctx, 4), 0, 0)
-            }
-            card.addView(valueTv)
-            return card to valueTv
+            (b3.layoutParams as LinearLayout.LayoutParams).marginStart = 0
+            row2.addView(b3)
+            row2.addView(b4)
+            toolCard.addView(row2)
         }
 
-        val (cDev, tvDev) = metricCard("设备与系统")
-        val (cCpu, tvCpu) = metricCard("CPU 型号 / 核心 / 实时主频")
-        val (cMem, tvMem) = metricCard("运行内存（RAM）")
+        val hintTv = UiKit.makeSubtitle(ctx, lastCleanHint, 12f).apply {
+            setPadding(0, UiKit.dp(ctx, 8), 0, 0)
+        }
+        cleanHintView = hintTv
+        toolCard.addView(hintTv)
+        rootCol.addView(toolCard)
+
+        // 6 张可聚焦硬件状态卡片
+        fun gridCard(title: String, onClick: (() -> Unit)? = null): Triple<LinearLayout, TextView, TextView> {
+            val card = UiKit.makeCard(ctx, 13, focusable = true).apply {
+                setOnFocusChangeListener { _, hasFocus -> if (hasFocus) setHostTopBarHidden(true) }
+                if (onClick != null) setOnClickListener { onClick() }
+            }
+            card.addView(UiKit.makeSubtitle(ctx, title, 11.5f))
+            val mainTv = UiKit.makeTitle(ctx, "采集中...", 15f).apply {
+                setPadding(0, UiKit.dp(ctx, 6), 0, UiKit.dp(ctx, 4))
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            val subTv = UiKit.makeSubtitle(ctx, "", 11.5f).apply {
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            card.addView(mainTv)
+            card.addView(subTv)
+            return Triple(card, mainTv, subTv)
+        }
+
+        val (cDev, tvDevMain, tvDevSub) = gridCard("设备与系统")
+        val (cCpu, tvCpuMain, tvCpuSub) = gridCard("CPU 芯片与温度")
+        val (cMem, tvMemMain, tvMemSub) = gridCard("运行内存（RAM · 点击加速）") { b1.performClick() }
         val memHolder = FrameLayout(ctx)
         cMem.addView(memHolder)
 
-        val (cStor, tvStor) = metricCard("内部存储空间（ROM）")
+        val (cStor, tvStorMain, tvStorSub) = gridCard("内部存储（ROM · 点击清缓存）") { b2.performClick() }
         val storHolder = FrameLayout(ctx)
         cStor.addView(storHolder)
 
-        val (cSpeed, tvSpeed) = metricCard("实时网络速率")
-        val (cNet, tvNet) = metricCard("Wi-Fi 名称 / 网络连接 / 局域网 IP")
+        val (cSpeed, tvSpeedMain, tvSpeedSub) = gridCard("实时网速与累计流量")
+        val (cNet, tvNetMain, tvNetSub) = gridCard("网络与 Wi-Fi 信息")
 
-        listOf(cDev, cCpu, cMem, cStor, cSpeed, cNet).forEach { col.addView(it) }
-        scroll.addView(col)
+        val allCards = listOf(cDev, cCpu, cMem, cStor, cSpeed, cNet)
+        addGridRows(ctx, rootCol, allCards, cols, gapDp = 10)
 
-        statusWidgets = StatusWidgets(tvDev, tvCpu, tvMem, memHolder, tvStor, storHolder, tvSpeed, tvNet)
+        scroll.addView(rootCol)
+        statusWidgets = StatusWidgets(
+            tvDevMain, tvDevSub,
+            tvCpuMain, tvCpuSub,
+            tvMemMain, tvMemSub, memHolder,
+            tvStorMain, tvStorSub, storHolder,
+            tvSpeedMain, tvSpeedSub,
+            tvNetMain, tvNetSub,
+        )
         startMonitorLoop(ctx)
         return scroll
     }
@@ -478,38 +586,52 @@ class BoxManagerPlugin : AioFeaturePlugin {
             while (isActive) {
                 val m = withContext(Dispatchers.IO) { DeviceMonitor.sample(ctx.applicationContext) }
                 val w = statusWidgets ?: break
-                w.tvDevice.text = "${m.deviceModel}  ·  ${m.androidVersion}"
-                val freqStr = if (m.cpuFreqMhz > 0) "${m.cpuFreqMhz} MHz" else "动态调频"
-                val maxStr = if (m.cpuMaxMhz > 0) " / 最高 ${m.cpuMaxMhz} MHz" else ""
-                w.tvCpu.text = "${m.cpuModel}  ·  ${m.cpuCores} 核 ($freqStr$maxStr)"
-                w.tvMem.text = "已用 ${DeviceMonitor.formatBytes(m.memUsedBytes)} / 总计 ${DeviceMonitor.formatBytes(m.memTotalBytes)}（${m.memPercent}%）"
+                w.tvDeviceMain.text = m.deviceModel
+                w.tvDeviceSub.text = "${m.androidVersion}\n${m.screenInfo}  ·  运行 ${m.uptimeText}"
+
+                val freqStr = if (m.cpuFreqMhz > 0) "${m.cpuFreqMhz}/${m.cpuMaxMhz}MHz" else "动态调频"
+                val tempStr = m.cpuTempC?.let { String.format(Locale.ROOT, "%.1f°C", it) } ?: "传感器未公开"
+                w.tvCpuMain.text = m.cpuModel
+                w.tvCpuSub.text = "${m.cpuCores} 核  ·  $freqStr\n当前温度：$tempStr"
+
+                w.tvMemMain.text = "${DeviceMonitor.formatBytes(m.memUsedBytes)} / ${DeviceMonitor.formatBytes(m.memTotalBytes)} (${m.memPercent}%)"
+                w.tvMemSub.text = "可用内存：${DeviceMonitor.formatBytes(m.memAvailBytes)}"
                 w.memBarHolder.removeAllViews()
                 w.memBarHolder.addView(
-                    UiKit.makeProgressBar(
-                        ctx,
-                        m.memPercent,
-                        if (m.memPercent > 85) UiKit.ACCENT_RED else UiKit.ACCENT,
-                    )
+                    UiKit.makeProgressBar(ctx, m.memPercent, if (m.memPercent > 85) UiKit.ACCENT_RED else UiKit.ACCENT)
                 )
-                val freeStor = (m.storageTotalBytes - m.storageUsedBytes).coerceAtLeast(0L)
-                w.tvStorage.text = "已用 ${DeviceMonitor.formatBytes(m.storageUsedBytes)} / 总计 ${DeviceMonitor.formatBytes(m.storageTotalBytes)}（剩余 ${DeviceMonitor.formatBytes(freeStor)}，${m.storagePercent}%）"
-                w.storageBarHolder.removeAllViews()
-                w.storageBarHolder.addView(
-                    UiKit.makeProgressBar(
-                        ctx,
-                        m.storagePercent,
-                        if (m.storagePercent > 88) UiKit.ACCENT_AMBER else UiKit.ACCENT_GREEN,
-                    )
+
+                w.tvStorMain.text = "${DeviceMonitor.formatBytes(m.storageUsedBytes)} / ${DeviceMonitor.formatBytes(m.storageTotalBytes)} (${m.storagePercent}%)"
+                w.tvStorSub.text = "剩余空间：${DeviceMonitor.formatBytes(m.storageAvailBytes)}"
+                w.storBarHolder.removeAllViews()
+                w.storBarHolder.addView(
+                    UiKit.makeProgressBar(ctx, m.storagePercent, if (m.storagePercent > 88) UiKit.ACCENT_AMBER else UiKit.ACCENT_GREEN)
                 )
-                w.tvSpeed.text = "下行 ${DeviceMonitor.formatSpeed(m.rxBytesPerSec)}    |    上行 ${DeviceMonitor.formatSpeed(m.txBytesPerSec)}"
-                w.tvNet.text = "${m.networkType}  ·  Wi-Fi: ${m.wifiSsid}  ·  IP: ${m.lanIp}"
+
+                w.tvSpeedMain.text = "↓ ${DeviceMonitor.formatSpeed(m.rxBytesPerSec)}  ↑ ${DeviceMonitor.formatSpeed(m.txBytesPerSec)}"
+                w.tvSpeedSub.text = "本次开机累计：下行 ${DeviceMonitor.formatBytes(m.totalRxBytes)} / 上行 ${DeviceMonitor.formatBytes(m.totalTxBytes)}"
+
+                val sigStr = m.wifiRssi?.let { rssi ->
+                    val level = when {
+                        rssi >= -55 -> "极强"
+                        rssi >= -67 -> "良好"
+                        rssi >= -78 -> "一般"
+                        else -> "较弱"
+                    }
+                    "$level (${rssi}dBm)"
+                } ?: "直连"
+                w.tvNetMain.text = "${m.networkType}  ·  ${m.wifiSsid}"
+                w.tvNetSub.text = "局域网 IP：${m.lanIp}  ·  信号：$sigStr"
+
                 delay(1500)
             }
         }
     }
 
-    // ──────────────────────── 3. 本机应用管理面板 ────────────────────────
+    // ──────────────────────── 3. 本机应用管理（3列网格） ────────────────────────
     private fun buildAppsView(ctx: Context): View {
+        val compact = hostRef?.isCompactUi == true
+        val cols = if (compact) 2 else 3
         val root = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
 
         val topBar = LinearLayout(ctx).apply {
@@ -521,80 +643,102 @@ class BoxManagerPlugin : AioFeaturePlugin {
             ).apply { bottomMargin = UiKit.dp(ctx, 10) }
         }
 
-        val countTv = UiKit.makeSubtitle(ctx, "正在扫描已安装应用...", 13f).apply {
+        val countTv = UiKit.makeSubtitle(ctx, "正在扫描已安装应用...", 12.5f).apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val toggleBtn = UiKit.makeButton(ctx, if (showSystemApps) "当前：全部应用（含系统）" else "当前：仅用户应用") {
+        val toggleBtn = UiKit.makeButton(
+            ctx,
+            if (showSystemApps) "全部应用" else "仅用户应用",
+            onFocusGained = { setHostTopBarHidden(true) },
+        ) {
             showSystemApps = !showSystemApps
             renderSection(Section.APPS)
         }
-        val refreshBtn = UiKit.makeButton(ctx, "刷新列表") {
-            cachedApps = emptyList()
+        val sortBtn = UiKit.makeButton(
+            ctx,
+            if (sortAppsBySize) "按大小降序" else "按名称排序",
+            onFocusGained = { setHostTopBarHidden(true) },
+        ) {
+            sortAppsBySize = !sortAppsBySize
             renderSection(Section.APPS)
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { marginStart = UiKit.dp(ctx, 10) }
+            ).apply { marginStart = UiKit.dp(ctx, 8) }
+        }
+        val refreshBtn = UiKit.makeButton(ctx, "刷新", onFocusGained = { setHostTopBarHidden(true) }) {
+            renderSection(Section.APPS)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { marginStart = UiKit.dp(ctx, 8) }
         }
         topBar.addView(countTv)
         topBar.addView(toggleBtn)
+        topBar.addView(sortBtn)
         topBar.addView(refreshBtn)
         root.addView(topBar)
 
         val scroll = ScrollView(ctx).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
         }
-        val listCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        scroll.addView(listCol)
+        val gridCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        scroll.addView(gridCol)
         root.addView(scroll)
 
         scope?.launch {
-            val apps = withContext(Dispatchers.IO) {
+            val rawApps = withContext(Dispatchers.IO) {
                 AppManagerHelper.listInstalledApps(ctx.applicationContext, showSystemApps)
             }
-            cachedApps = apps
-            countTv.text = "共 ${apps.size} 个应用（遥控器点击条目管理：打开 / 详情 / 卸载 / 导出 APK）"
-            listCol.removeAllViews()
-            apps.forEach { app ->
-                listCol.addView(buildAppRow(ctx, app))
-            }
+            val apps = if (sortAppsBySize) rawApps.sortedByDescending { it.apkSizeBytes } else rawApps
+            countTv.text = "共 ${apps.size} 个应用（点击卡片：打开 / 详情 / 导出 APK / 卸载）"
+            gridCol.removeAllViews()
+            val tiles = apps.map { buildAppTile(ctx, it) }
+            addGridRows(ctx, gridCol, tiles, cols, gapDp = 10)
         }
         return root
     }
 
-    private fun buildAppRow(ctx: Context, app: InstalledAppItem): View {
-        val row = LinearLayout(ctx).apply {
+    private fun buildAppTile(ctx: Context, app: InstalledAppItem): View {
+        val tile = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = UiKit.focusableBg(ctx, UiKit.BG_CARD, UiKit.BG_FOCUS, 10)
-            val p = UiKit.dp(ctx, 12)
+            background = UiKit.focusableBg(ctx, UiKit.BG_CARD, UiKit.BG_FOCUS, 12)
+            val p = UiKit.dp(ctx, 11)
             setPadding(p, p, p, p)
             isFocusable = true
             isFocusableInTouchMode = true
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { bottomMargin = UiKit.dp(ctx, 8) }
+            setOnFocusChangeListener { _, hasFocus -> if (hasFocus) setHostTopBarHidden(true) }
             setOnClickListener { showAppActionDialog(ctx, app) }
         }
         val iv = ImageView(ctx).apply {
-            val s = UiKit.dp(ctx, 36)
-            layoutParams = LinearLayout.LayoutParams(s, s).apply { marginEnd = UiKit.dp(ctx, 12) }
+            val s = UiKit.dp(ctx, 38)
+            layoutParams = LinearLayout.LayoutParams(s, s).apply { marginEnd = UiKit.dp(ctx, 10) }
             if (app.icon != null) setImageDrawable(app.icon)
         }
-        row.addView(iv)
+        tile.addView(iv)
 
         val info = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        info.addView(UiKit.makeTitle(ctx, app.label, 14.5f))
-        info.addView(UiKit.makeSubtitle(ctx, "${app.packageName}  ·  v${app.versionName}", 11.5f))
-        row.addView(info)
-
-        row.addView(UiKit.makeSubtitle(ctx, DeviceMonitor.formatBytes(app.apkSizeBytes), 12f))
-        return row
+        info.addView(UiKit.makeTitle(ctx, app.label, 14f).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        info.addView(UiKit.makeSubtitle(ctx, "v${app.versionName}  ·  ${DeviceMonitor.formatBytes(app.apkSizeBytes)}", 11.5f).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        info.addView(UiKit.makeSubtitle(ctx, app.packageName, 10.5f).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            alpha = 0.78f
+        })
+        tile.addView(info)
+        return tile
     }
 
     private fun showAppActionDialog(ctx: Context, app: InstalledAppItem) {
@@ -645,23 +789,24 @@ class BoxManagerPlugin : AioFeaturePlugin {
             orientation = if (compact) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
         }
 
-        val qrCard = UiKit.makeCard(ctx, 16).apply {
+        val qrCard = UiKit.makeCard(ctx, 16, focusable = true).apply {
             gravity = Gravity.CENTER_HORIZONTAL
+            setOnFocusChangeListener { _, hasFocus -> if (hasFocus) setHostTopBarHidden(true) }
             layoutParams = if (compact) {
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
                     .apply { bottomMargin = UiKit.dp(ctx, 12) }
             } else {
-                LinearLayout.LayoutParams(UiKit.dp(ctx, 290), LinearLayout.LayoutParams.WRAP_CONTENT)
-                    .apply { marginEnd = UiKit.dp(ctx, 16) }
+                LinearLayout.LayoutParams(UiKit.dp(ctx, 280), LinearLayout.LayoutParams.WRAP_CONTENT)
+                    .apply { marginEnd = UiKit.dp(ctx, 14) }
             }
         }
         val url = currentServerUrl()
-        qrCard.addView(UiKit.makeTitle(ctx, "局域网文件快传", 16f))
+        qrCard.addView(UiKit.makeTitle(ctx, "局域网文件快传", 15.5f))
         qrCard.addView(UiKit.makeSubtitle(ctx, "手机与电视同一 Wi-Fi，扫码即可互传文件/APK/源包", 12f).apply {
             setPadding(0, UiKit.dp(ctx, 6), 0, UiKit.dp(ctx, 12))
             gravity = Gravity.CENTER
         })
-        val sizePx = UiKit.dp(ctx, if (compact) 170 else 200)
+        val sizePx = UiKit.dp(ctx, if (compact) 170 else 196)
         qrCard.addView(ImageView(ctx).apply {
             layoutParams = LinearLayout.LayoutParams(sizePx, sizePx)
             setImageBitmap(QrBitmapGenerator.generate(url, sizePx))
@@ -669,7 +814,7 @@ class BoxManagerPlugin : AioFeaturePlugin {
         qrCard.addView(TextView(ctx).apply {
             text = url
             setTextColor(UiKit.ACCENT)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             typeface = Typeface.MONOSPACE
             setPadding(0, UiKit.dp(ctx, 10), 0, 0)
         })
@@ -694,7 +839,9 @@ class BoxManagerPlugin : AioFeaturePlugin {
         headerRow.addView(UiKit.makeTitle(ctx, "快传文件目录（${dir.name}）", 15f).apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
-        headerRow.addView(UiKit.makeButton(ctx, "刷新") { renderSection(Section.TRANSFER) })
+        headerRow.addView(UiKit.makeButton(ctx, "刷新", onFocusGained = { setHostTopBarHidden(true) }) {
+            renderSection(Section.TRANSFER)
+        })
         rightCard.addView(headerRow)
 
         val scroll = ScrollView(ctx).apply {
@@ -705,18 +852,18 @@ class BoxManagerPlugin : AioFeaturePlugin {
         if (files.isEmpty()) {
             fileCol.addView(UiKit.makeSubtitle(ctx, "暂无快传文件，手机扫码上传后将自动出现在这里。", 13f))
         } else {
-            files.forEach { f ->
-                val btn = UiKit.makeButton(ctx, "${f.name}  ·  ${DeviceMonitor.formatBytes(f.length())}") {
+            val fileButtons = files.map { f ->
+                UiKit.makeButton(
+                    ctx,
+                    "${f.name}  ·  ${DeviceMonitor.formatBytes(f.length())}",
+                    onFocusGained = { setHostTopBarHidden(true) },
+                ) {
                     showTransferFileActions(ctx, f)
                 }.apply {
                     gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                    ).apply { bottomMargin = UiKit.dp(ctx, 8) }
                 }
-                fileCol.addView(btn)
             }
+            addGridRows(ctx, fileCol, fileButtons, if (compact) 1 else 2, gapDp = 8)
         }
         scroll.addView(fileCol)
         rightCard.addView(scroll)
@@ -766,10 +913,46 @@ class BoxManagerPlugin : AioFeaturePlugin {
         }
     }
 
+    private fun addGridRows(
+        ctx: Context,
+        parent: LinearLayout,
+        items: List<View>,
+        columns: Int,
+        gapDp: Int,
+    ) {
+        val gap = UiKit.dp(ctx, gapDp)
+        var i = 0
+        while (i < items.size) {
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = gap }
+            }
+            for (c in 0 until columns) {
+                val idx = i + c
+                val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
+                    if (c > 0) marginStart = gap
+                }
+                if (idx < items.size) {
+                    val v = items[idx]
+                    v.layoutParams = lp
+                    row.addView(v)
+                } else {
+                    row.addView(View(ctx).apply { layoutParams = lp })
+                }
+            }
+            parent.addView(row)
+            i += columns
+        }
+    }
+
     private fun showOverlayDialog(ctx: Context, title: String, contentBuilder: (LinearLayout) -> Unit) {
         val ov = overlayContainer ?: return
         ov.removeAllViews()
         val card = UiKit.makeCard(ctx, 18).apply {
+            background = UiKit.roundedBg(0xEE111927.toInt(), 16, ctx, UiKit.ACCENT, 1)
             val w = UiKit.dp(ctx, if (hostRef?.isCompactUi == true) 320 else 480)
             layoutParams = FrameLayout.LayoutParams(w, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
         }
@@ -801,6 +984,21 @@ class BoxManagerPlugin : AioFeaturePlugin {
         overlayContainer?.apply {
             removeAllViews()
             visibility = View.GONE
+        }
+    }
+
+    companion object {
+        private fun setHostTopBarHidden(hidden: Boolean) {
+            runCatching {
+                val cls = Class.forName("com.aiotvlauncher.ui.shell.ShellChrome")
+                val inst = cls.getField("INSTANCE").get(null)
+                val applyMethod = cls.getMethod("apply", Map::class.java)
+                if (hidden) {
+                    applyMethod.invoke(inst, mapOf("box_manager" to false))
+                } else {
+                    applyMethod.invoke(inst, emptyMap<String, Boolean>())
+                }
+            }
         }
     }
 }

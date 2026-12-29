@@ -1,10 +1,10 @@
 package com.aiotv.boxmanager
 
 import android.content.Context
-import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
@@ -13,20 +13,21 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * 纯代码深色沉浸式 TV UI 样式与焦点组件工具（零 R.* 资源依赖）。
+ * 纯代码半透明毛玻璃 TV UI 组件工具（透出宿主统一壁纸背景，零 R.* 资源依赖）。
  */
 object UiKit {
-    const val BG_ROOT = 0xFF0B0F17.toInt()
-    const val BG_CARD = 0xFF141C2B.toInt()
-    const val BG_CARD_ALT = 0xFF1A2538.toInt()
-    const val BG_FOCUS = 0xFF1D3557.toInt()
-    const val ACCENT = 0xFF38A3FF.toInt()
+    const val BG_CARD = 0x99101828.toInt()
+    const val BG_CARD_ALT = 0xB3162236.toInt()
+    const val BG_FOCUS = 0xDC1C3B66.toInt()
+    const val BG_OVERLAY = 0xCC060912.toInt()
+    const val ACCENT = 0xFF42A5FF.toInt()
+    const val ACCENT_PRIMARY = 0xCC1E64C8.toInt()
     const val ACCENT_GREEN = 0xFF2ECC71.toInt()
     const val ACCENT_AMBER = 0xFFF5A623.toInt()
     const val ACCENT_RED = 0xFFE74C3C.toInt()
-    const val TEXT_PRIMARY = 0xFFF1F5F9.toInt()
-    const val TEXT_SECONDARY = 0xFF94A3B8.toInt()
-    const val BORDER_IDLE = 0xFF25344D.toInt()
+    const val TEXT_PRIMARY = 0xFFF8FAFC.toInt()
+    const val TEXT_SECONDARY = 0xFFB0C0D8.toInt()
+    const val BORDER_IDLE = 0x55476085.toInt()
 
     fun dp(context: Context, value: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), context.resources.displayMetrics).toInt()
@@ -75,25 +76,31 @@ object UiKit {
         text: String,
         primary: Boolean = false,
         onUpToTopNav: (() -> Unit)? = null,
+        onFocusGained: (() -> Unit)? = null,
         onClick: () -> Unit,
     ): TextView = TextView(context).apply {
         this.text = text
         setTextColor(TEXT_PRIMARY)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
         typeface = Typeface.DEFAULT_BOLD
         gravity = Gravity.CENTER
-        val ph = dp(context, 16)
-        val pv = dp(context, 10)
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        val ph = dp(context, 14)
+        val pv = dp(context, 9)
         setPadding(ph, pv, ph, pv)
         background = focusableBg(
             context,
-            normalColor = if (primary) 0xFF1B5BB8.toInt() else BG_CARD_ALT,
+            normalColor = if (primary) ACCENT_PRIMARY else BG_CARD_ALT,
             focusedColor = if (primary) ACCENT else BG_FOCUS,
             radiusDp = 10,
         )
         isFocusable = true
         isFocusableInTouchMode = true
         setOnClickListener { onClick() }
+        if (onFocusGained != null) {
+            setOnFocusChangeListener { _, hasFocus -> if (hasFocus) onFocusGained() }
+        }
         if (onUpToTopNav != null) {
             setOnKeyListener { _, keyCode, event ->
                 if (keyCode == KeyEvent.KEYCODE_DPAD_UP && event.action == KeyEvent.ACTION_DOWN) {
@@ -104,21 +111,26 @@ object UiKit {
         }
     }
 
-    fun makeCard(context: Context, paddingDp: Int = 14): LinearLayout = LinearLayout(context).apply {
+    fun makeCard(context: Context, paddingDp: Int = 14, focusable: Boolean = false): LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        background = roundedBg(BG_CARD, 14, context, BORDER_IDLE, 1)
+        background = if (focusable) focusableBg(context, BG_CARD, BG_FOCUS, 14)
+        else roundedBg(BG_CARD, 14, context, BORDER_IDLE, 1)
         val p = dp(context, paddingDp)
         setPadding(p, p, p, p)
+        if (focusable) {
+            isFocusable = true
+            isFocusableInTouchMode = true
+        }
     }
 
-    fun makeTitle(context: Context, text: String, sizeSp: Float = 16f): TextView = TextView(context).apply {
+    fun makeTitle(context: Context, text: String, sizeSp: Float = 15f): TextView = TextView(context).apply {
         this.text = text
         setTextColor(TEXT_PRIMARY)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
         typeface = Typeface.DEFAULT_BOLD
     }
 
-    fun makeSubtitle(context: Context, text: String, sizeSp: Float = 13f): TextView = TextView(context).apply {
+    fun makeSubtitle(context: Context, text: String, sizeSp: Float = 12.5f): TextView = TextView(context).apply {
         this.text = text
         setTextColor(TEXT_SECONDARY)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
@@ -127,14 +139,14 @@ object UiKit {
     fun makeProgressBar(context: Context, percent: Int, barColor: Int): View {
         val track = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = roundedBg(0xFF0E1522.toInt(), 6, context)
+            background = roundedBg(0x88090E18.toInt(), 5, context)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(context, 10),
+                dp(context, 8),
             ).apply { topMargin = dp(context, 8) }
         }
         val fill = View(context).apply {
-            background = roundedBg(barColor, 6, context)
+            background = roundedBg(barColor, 5, context)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, percent.coerceIn(0, 100).toFloat())
         }
         val rest = View(context).apply {

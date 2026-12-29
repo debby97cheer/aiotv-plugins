@@ -9,6 +9,8 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
+import android.os.SystemClock
+import android.view.WindowManager
 import org.json.JSONObject
 import java.io.File
 import java.net.Inet4Address
@@ -18,18 +20,26 @@ import java.util.Locale
 data class BoxMetrics(
     val deviceModel: String,
     val androidVersion: String,
+    val screenInfo: String,
+    val uptimeText: String,
     val cpuModel: String,
     val cpuCores: Int,
     val cpuFreqMhz: Int,
     val cpuMaxMhz: Int,
+    val cpuTempC: Float?,
     val memUsedBytes: Long,
     val memTotalBytes: Long,
+    val memAvailBytes: Long,
     val storageUsedBytes: Long,
     val storageTotalBytes: Long,
+    val storageAvailBytes: Long,
     val rxBytesPerSec: Long,
     val txBytesPerSec: Long,
+    val totalRxBytes: Long,
+    val totalTxBytes: Long,
     val networkType: String,
     val wifiSsid: String,
+    val wifiRssi: Int?,
     val lanIp: String,
 ) {
     val memPercent: Int
@@ -41,10 +51,13 @@ data class BoxMetrics(
     fun toJson(): JSONObject = JSONObject().apply {
         put("deviceModel", deviceModel)
         put("androidVersion", androidVersion)
+        put("screenInfo", screenInfo)
+        put("uptime", uptimeText)
         put("cpuModel", cpuModel)
         put("cpuCores", cpuCores)
         put("cpuFreqMhz", cpuFreqMhz)
         put("cpuMaxMhz", cpuMaxMhz)
+        put("cpuTempC", cpuTempC?.let { String.format(Locale.ROOT, "%.1f°C", it) } ?: "未知")
         put("memUsed", DeviceMonitor.formatBytes(memUsedBytes))
         put("memTotal", DeviceMonitor.formatBytes(memTotalBytes))
         put("memPercent", memPercent)
@@ -87,31 +100,72 @@ object DeviceMonitor {
         val mi = ActivityManager.MemoryInfo()
         am?.getMemoryInfo(mi)
         val memTotal = mi.totalMem.coerceAtLeast(1L)
-        val memUsed = (memTotal - mi.availMem).coerceAtLeast(0L)
+        val memAvail = mi.availMem.coerceAtLeast(0L)
+        val memUsed = (memTotal - memAvail).coerceAtLeast(0L)
 
         val stat = StatFs(Environment.getDataDirectory().path)
         val storTotal = stat.totalBytes.coerceAtLeast(1L)
         val storAvail = stat.availableBytes.coerceAtLeast(0L)
         val storUsed = (storTotal - storAvail).coerceAtLeast(0L)
 
-        val (netType, ssid) = readNetworkInfo(context)
+        val (netType, ssid, rssi) = readNetworkInfo(context)
         return BoxMetrics(
             deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
             androidVersion = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
+            screenInfo = readScreenInfo(context),
+            uptimeText = formatUptime(SystemClock.elapsedRealtime()),
             cpuModel = readCpuModel(),
             cpuCores = Runtime.getRuntime().availableProcessors(),
             cpuFreqMhz = readCpuFreqKhz("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq") / 1000,
             cpuMaxMhz = readCpuFreqKhz("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq") / 1000,
+            cpuTempC = readCpuTempC(),
             memUsedBytes = memUsed,
             memTotalBytes = memTotal,
+            memAvailBytes = memAvail,
             storageUsedBytes = storUsed,
             storageTotalBytes = storTotal,
+            storageAvailBytes = storAvail,
             rxBytesPerSec = rxSpeed,
             txBytesPerSec = txSpeed,
+            totalRxBytes = rxNow,
+            totalTxBytes = txNow,
             networkType = netType,
             wifiSsid = ssid,
+            wifiRssi = rssi,
             lanIp = getLanIpv4(),
         )
+    }
+
+    @Suppress("DEPRECATION")
+    private fun readScreenInfo(context: Context): String = runCatching {
+        val dm = context.resources.displayMetrics
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        val hz = runCatching { wm?.defaultDisplay?.refreshRate?.toInt() ?: 60 }.getOrDefault(60)
+        "${dm.widthPixels}x${dm.heightPixels} @ ${hz}Hz"
+    }.getOrDefault("标准大屏")
+
+    private fun formatUptime(ms: Long): String {
+        val totalMin = (ms / 60_000L).coerceAtLeast(0L)
+        val days = totalMin / (60 * 24)
+        val hours = (totalMin % (60 * 24)) / 60
+        val mins = totalMin % 60
+        return when {
+            days > 0 -> "${days}天 ${hours}小时 ${mins}分"
+            hours > 0 -> "${hours}小时 ${mins}分"
+            else -> "${mins}分钟"
+        }
+    }
+
+    private fun readCpuTempC(): Float? {
+        val zones = (0..6).map { "/sys/class/thermal/thermal_zone$it/temp" } + listOf(
+            "/sys/devices/virtual/thermal/thermal_zone0/temp",
+        )
+        for (p in zones) {
+            val raw = runCatching { File(p).readText().trim().toFloatOrNull() }.getOrNull() ?: continue
+            val c = if (raw > 1000f) raw / 1000f else raw
+            if (c in 10f..120f) return c
+        }
+        return null
     }
 
     private fun readCpuModel(): String {
@@ -141,7 +195,7 @@ object DeviceMonitor {
     }.getOrDefault(0)
 
     @Suppress("DEPRECATION")
-    private fun readNetworkInfo(context: Context): Pair<String, String> {
+    private fun readNetworkInfo(context: Context): Triple<String, String, Int?> {
         var netType = "未连接"
         runCatching {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -156,16 +210,19 @@ object DeviceMonitor {
                 }
             }
         }
+        var rssi: Int? = null
         val ssid = runCatching {
             val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            val raw = wm?.connectionInfo?.ssid?.trim()?.removePrefix("\"")?.removeSuffix("\"").orEmpty()
+            val info = wm?.connectionInfo
+            if (info != null && info.rssi in -110..-1) rssi = info.rssi
+            val raw = info?.ssid?.trim()?.removePrefix("\"")?.removeSuffix("\"").orEmpty()
             when {
-                netType == "有线以太网" -> "有线直连（无 Wi-Fi）"
-                raw.isBlank() || raw.equals("<unknown ssid>", true) -> "Wi-Fi 已连接（系统未授权读取名称）"
+                netType == "有线以太网" -> "有线直连"
+                raw.isBlank() || raw.equals("<unknown ssid>", true) -> "已连接（系统隐藏名称）"
                 else -> raw
             }
         }.getOrDefault("未知")
-        return netType to ssid
+        return Triple(netType, ssid, rssi)
     }
 
     fun getLanIpv4(): String {
@@ -198,7 +255,7 @@ object DeviceMonitor {
             b >= 1024.0 * 1024 * 1024 -> String.format(Locale.ROOT, "%.2f GB", b / (1024.0 * 1024 * 1024))
             b >= 1024.0 * 1024 -> String.format(Locale.ROOT, "%.1f MB", b / (1024.0 * 1024))
             b >= 1024.0 -> String.format(Locale.ROOT, "%.1f KB", b / 1024.0)
-            else -> "${bytes} B"
+            else -> "$bytes B"
         }
     }
 
