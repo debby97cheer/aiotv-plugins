@@ -1,0 +1,9 @@
+{
+  "id": "official.asr",
+  "tabLabel": "语音",
+  "entryClass": "com.aiotvlauncher.plugin.asr.AsrFeaturePlugin",
+  "version": "1.0.0",
+  "author": "AioTV Official",
+  "description": "离线语音字幕引擎（内置 sherpa-onnx 运行库，支持普通话/粤语/英语/日语本地实时语音字幕；安装后可在导航栏隐藏本 Tab，后台持续为播放器服务）",
+  "minApiVersion": 1
+}

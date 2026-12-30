@@ -15,6 +15,9 @@ dependencyResolutionManagement {
         maven("https://maven.aliyun.com/repository/google")
         maven("https://maven.aliyun.com/repository/public")
         mavenCentral()
+        maven("https://jitpack.io") {
+            content { includeGroup("com.github.k2-fsa") }
+        }
     }
 }
 rootProject.name = "aiotv-plugins"
@@ -36,3 +39,4 @@ include(":plugin-tv")
 include(":plugin-boxmanager")
 include(":plugin-fnnas")
 include(":plugin-xhs")
+include(":plugin-asr")
