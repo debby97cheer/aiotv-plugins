@@ -98,6 +98,7 @@ import com.aiotvlauncher.data.tvbox.TvBoxStore
 import com.aiotvlauncher.feature.player.PlaybackHub
 import com.aiotvlauncher.ui.components.FocusableTile
 import com.aiotvlauncher.ui.components.TextInputPanel
+import com.aiotvlauncher.ui.shell.NavSignals
 import com.aiotvlauncher.ui.theme.Metrics
 import com.aiotvlauncher.ui.theme.Palette
 import kotlinx.coroutines.Dispatchers
@@ -269,6 +270,18 @@ fun LtxScreen(
         )
     }
 
+    val toolbarFocus = remember { FocusRequester() }
+    DisposableEffect(toolbarFocus) {
+        NavSignals.registerContentFocus(toolbarFocus)
+        onDispose { NavSignals.unregisterContentFocus(toolbarFocus) }
+    }
+    LaunchedEffect(viewMode) {
+        if (viewMode == LtxViewMode.WEBVIEW) {
+            delay(80)
+            runCatching { toolbarFocus.requestFocus() }
+        }
+    }
+
     LaunchedEffect(cursorMode) {
         if (cursorMode) {
             cursorX = (boxW * 0.5f).coerceAtLeast(80f)
@@ -362,8 +375,12 @@ fun LtxScreen(
             Spacer(Modifier.width(4.dp))
 
             if (viewMode == LtxViewMode.NATIVE) {
-                LtxSortMode.entries.forEach { sm ->
-                    ActionPill(sm.label, strong = sortMode == sm) {
+                LtxSortMode.entries.forEachIndexed { idx, sm ->
+                    ActionPill(
+                        label = sm.label,
+                        strong = sortMode == sm,
+                        modifier = if (idx == 0) Modifier.focusRequester(toolbarFocus) else Modifier,
+                    ) {
                         if (sortMode != sm) {
                             sortMode = sm
                             pageOffset = 0
@@ -381,7 +398,7 @@ fun LtxScreen(
                 }
                 ActionPill("原站网页", strong = false) { viewMode = LtxViewMode.WEBVIEW }
             } else {
-                ActionPill("← 后退", strong = false) { webViewRef?.goBack() }
+                ActionPill("← 后退", strong = false, modifier = Modifier.focusRequester(toolbarFocus)) { webViewRef?.goBack() }
                 ActionPill("刷新", strong = false) { webViewRef?.reload() }
                 ActionPill(if (cursorMode) "遥控光标 开" else "遥控光标", strong = cursorMode) {
                     cursorMode = !cursorMode
