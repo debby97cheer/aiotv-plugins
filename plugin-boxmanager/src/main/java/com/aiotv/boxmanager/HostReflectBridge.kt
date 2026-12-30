@@ -2,6 +2,7 @@ package com.aiotv.boxmanager
 
 import android.content.Context
 import android.os.Environment
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONObject
 import java.io.File
@@ -193,17 +194,35 @@ object HostReflectBridge {
         return false
     }
 
-    // 4. CloudStream / Aniyomi / Mihon / Kazumi 扩展仓库与单包（优先多仓 addCustomRepo）
-    suspend fun saveExtensionRepo(context: Context, url: String): Result<String> = runCatching {
+    // 4. CloudStream / Aniyomi / Mihon / Kazumi / Zangetsu 扩展仓库与单包（优先多仓 addCustomRepo）
+    suspend fun saveExtensionRepo(
+        context: Context,
+        url: String,
+        triggerRefresh: Boolean = false,
+    ): Result<String> = runCatching {
         val (clz, inst) = hostInstance("com.aiotvlauncher.data.ext.ExtensionStore")
             ?: error("宿主未暴露 ExtensionStore")
         runCatching { clz.getMethod("init", Context::class.java).invoke(inst, context) }
         val usedMulti = invokeRepoAdd(clz, inst, context, url, "saveRepo")
-        runCatching {
-            val refreshM = findMethod(clz, "refresh", 1, isSuspend = true)
-            if (refreshM != null) invokeSuspend(inst, refreshM, context)
+        if (triggerRefresh) {
+            runCatching {
+                val refreshM = findMethod(clz, "refresh", 1, isSuspend = true)
+                if (refreshM != null) invokeSuspend(inst, refreshM, context)
+            }
         }
-        if (usedMulti) "已追加至扩展多仓列表：$url" else "已写入扩展仓库：$url"
+        if (usedMulti) "已追加至片源扩展多仓：$url" else "已写入片源扩展仓库：$url"
+    }
+
+    /** 批量导入扩展多仓后在后台异步刷新一次索引，避免逐条同步刷新导致界面长时间卡在「正在导入」。 */
+    fun refreshExtensionReposAsync(context: Context) {
+        val app = context.applicationContext
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
+            runCatching {
+                val (clz, inst) = hostInstance("com.aiotvlauncher.data.ext.ExtensionStore") ?: return@runCatching
+                val refreshM = findMethod(clz, "refresh", 1, isSuspend = true)
+                if (refreshM != null) invokeSuspend(inst, refreshM, app)
+            }
+        }
     }
 
     suspend fun installExtensionApk(context: Context, url: String): Result<String> = runCatching {

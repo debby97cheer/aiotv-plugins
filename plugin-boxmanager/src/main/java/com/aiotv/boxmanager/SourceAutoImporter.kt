@@ -82,8 +82,8 @@ object SourceAutoImporter {
 
     private val httpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
     }
@@ -143,6 +143,9 @@ object SourceAutoImporter {
             if (urls.isNotEmpty()) {
                 for (u in urls) {
                     routeUrl(context, u, results)
+                }
+                if (results.any { it.category == SourceCategory.EXTENSION && it.success }) {
+                    HostReflectBridge.refreshExtensionReposAsync(context)
                 }
             } else if (trimmed.contains("sessionid", true) || trimmed.contains("cookie", true) || trimmed.contains("token=", true)) {
                 val res = HostReflectBridge.importDramaCredential(context, trimmed)
@@ -321,6 +324,9 @@ object SourceAutoImporter {
             if (weboxTouched || weboxRenameMap.isNotEmpty()) {
                 val scanRes = HostReflectBridge.scanAndEnableWebox(context, null)
                 out += ImportItemResult("WeBox 批量激活", SourceCategory.WEBOX, scanRes.isSuccess, scanRes.getOrElse { it.message ?: "扫描失败" })
+            }
+            if (out.any { it.category == SourceCategory.EXTENSION && it.success }) {
+                HostReflectBridge.refreshExtensionReposAsync(context)
             }
         } catch (e: Exception) {
             out += ImportItemResult(archiveName, SourceCategory.UNKNOWN, false, "解压失败：${e.message}")
@@ -734,8 +740,8 @@ object SourceAutoImporter {
             out += ImportItemResult(url, SourceCategory.READER, res.isSuccess, res.getOrElse { it.message ?: "失败" })
             return
         }
-        if (lower.contains("plugins.json") || lower.contains("index.min.json") || lower.contains("repo.json")) {
-            val res = HostReflectBridge.saveExtensionRepo(context, url)
+        if (isExtensionRepoUrl(lower)) {
+            val res = HostReflectBridge.saveExtensionRepo(context, url, triggerRefresh = false)
             out += ImportItemResult(url, SourceCategory.EXTENSION, res.isSuccess, res.getOrElse { it.message ?: "失败" })
             return
         }
@@ -772,11 +778,38 @@ object SourceAutoImporter {
                 out += ImportItemResult(url, SourceCategory.PLUGIN, res.isSuccess, res.getOrElse { it.message ?: "失败" })
                 return
             }
+            if ((t.startsWith("{") && (t.contains("\"pluginLists\"") || t.contains("\"providers\""))) ||
+                (t.startsWith("[") && (t.contains("\"internalName\"") || (t.contains("\"apk\"") && t.contains("\"pkg\""))))
+            ) {
+                val res = HostReflectBridge.saveExtensionRepo(context, url, triggerRefresh = false)
+                out += ImportItemResult(url, SourceCategory.EXTENSION, res.isSuccess, res.getOrElse { it.message ?: "失败" })
+                return
+            }
         }
 
-        // 5. 默认走 TVBox 订阅（兼容各类加密/无后缀 TVBox 接口）
-        val res = HostReflectBridge.addTvBoxSubscription(context, url)
+        // 5. 默认走 TVBox 订阅（兼容各类加密/无后缀 TVBox 接口，10秒超时防失效线路卡死整批导入）
+        val res = kotlinx.coroutines.withTimeoutOrNull(10_000L) {
+            HostReflectBridge.addTvBoxSubscription(context, url)
+        } ?: Result.failure(IllegalStateException("拉取超时（10s）"))
         out += ImportItemResult(url, SourceCategory.TVBOX, res.isSuccess, res.getOrElse { it.message ?: "失败" })
+    }
+
+    /** 精准识别 CloudStream / Aniyomi / Mihon / Keiyoushi / Yuzono / Zangetsu / CopyManga 扩展多仓 URL。 */
+    private fun isExtensionRepoUrl(lower: String): Boolean {
+        val clean = lower.substringBefore('?').trimEnd('/')
+        if (clean.endsWith(".pb") || clean.endsWith("index.min.json") ||
+            clean.endsWith("plugins.json") || clean.endsWith("repo.json")
+        ) return true
+        if (clean.contains("cloudstream") || clean.contains("cloud-stream") ||
+            clean.contains("aniyomi") || clean.contains("mihon") ||
+            clean.contains("keiyoushi") || clean.contains("yuzono") ||
+            clean.contains("zangetsu") || clean.contains("tachiyomi") ||
+            clean.contains("copymanga-copy20") || clean.contains("cncverse")
+        ) return true
+        if ((clean.contains("githubusercontent.com") || clean.contains("github.com")) &&
+            clean.endsWith("/repo")
+        ) return true
+        return false
     }
 
     private fun persistFile(context: Context, dirName: String, src: File): File {
