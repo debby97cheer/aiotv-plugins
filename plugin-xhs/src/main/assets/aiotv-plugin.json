@@ -2,7 +2,7 @@
   "id": "com.aiotv.xhs",
   "tabLabel": "小红书",
   "entryClass": "com.aiotv.xhs.XhsPlugin",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "author": "Community",
   "description": "小红书大屏原生瀑布流：隐藏 WebView 自动签名防失效、多频道发现流、关键词搜索、图文分屏画廊、视频直连 Media3 与官方扫码登录",
   "minApiVersion": 1

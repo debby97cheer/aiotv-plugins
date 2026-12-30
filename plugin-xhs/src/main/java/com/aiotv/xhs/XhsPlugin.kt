@@ -37,7 +37,7 @@ class XhsPlugin : AioFeaturePlugin {
 
     override val id: String = "com.aiotv.xhs"
     override val tabLabel: String = "小红书"
-    override val version: String = "1.1.0"
+    override val version: String = "1.1.1"
     override val author: String = "Community"
     override val description: String =
         "小红书大屏原生瀑布流：隐藏 WebView 自动签名防失效、多频道发现流、关键词搜索、图文分屏画廊、视频直连 Media3 与官方扫码登录"
@@ -612,18 +612,23 @@ class XhsPlugin : AioFeaturePlugin {
             ).apply { topMargin = dp(ctx, 10) }
         }
 
-        if (detail.isVideo && !detail.videoUrl.isNullOrBlank()) {
-            ctrlRow.addView(makePill(ctx, "▶ 播放视频", active = true) {
-                hostRef?.openPlayer(
-                    AioPlayRequest(
-                        title = detail.title,
-                        url = detail.videoUrl,
-                        overview = detail.desc.ifBlank { null },
-                        backdropUrl = images.firstOrNull(),
-                        headers = XhsImageLoader.mediaHeaders,
-                        lineName = "小红书直连",
+        if (detail.isVideo) {
+            val vUrl = detail.videoUrl
+            ctrlRow.addView(makePill(ctx, if (!vUrl.isNullOrBlank()) "▶ 播放视频" else "▶ 网页播视频", active = true) {
+                if (!vUrl.isNullOrBlank()) {
+                    hostRef?.openPlayer(
+                        AioPlayRequest(
+                            title = detail.title,
+                            url = vUrl,
+                            overview = detail.desc.ifBlank { null },
+                            backdropUrl = images.firstOrNull(),
+                            headers = XhsImageLoader.mediaHeaders,
+                            lineName = "小红书直连",
+                        )
                     )
-                )
+                } else {
+                    openWebLoginOrCaptchaOverlay(ctx, customTitle = "视频播放（按返回键或右侧按钮返回原生瀑布流）")
+                }
             })
         }
         if (images.size > 1) {
@@ -783,7 +788,7 @@ class XhsPlugin : AioFeaturePlugin {
     }
 
     // ──────────────────────── 官方网页扫码登录 / 滑块验证浮层（自动感知登录 + 禁抢焦点） ────────────────────────
-    private fun openWebLoginOrCaptchaOverlay(ctx: Context) {
+    private fun openWebLoginOrCaptchaOverlay(ctx: Context, customTitle: String? = null) {
         val ov = overlayContainer ?: return
         ov.removeAllViews()
         loginWatchJob?.cancel()
@@ -810,7 +815,7 @@ class XhsPlugin : AioFeaturePlugin {
             ).apply { bottomMargin = dp(ctx, 10) }
         }
         val tipTv = TextView(ctx).apply {
-            text = "请用手机小红书 App 扫码登录（扫码确认后 1 秒内自动返回瀑布流，也可按 OK/返回键手动退出）"
+            text = customTitle ?: "请用手机小红书 App 扫码登录（扫码确认后 1 秒内自动返回瀑布流，也可按 OK/返回键手动退出）"
             setTextColor(COLOR_TEXT_PRIMARY)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.DEFAULT_BOLD
