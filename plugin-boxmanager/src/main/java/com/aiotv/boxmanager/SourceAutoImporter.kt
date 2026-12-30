@@ -9,10 +9,13 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.nio.charset.Charset
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
 
 enum class SourceCategory(val label: String) {
     TVBOX("TVBox 影视源"),
@@ -165,25 +168,7 @@ object SourceAutoImporter {
         // 先判断是不是纯漫画图片包（全部都是图片则当漫画直接导入）
         val workDir = File(context.cacheDir, "box_unzip_${System.currentTimeMillis()}").apply { mkdirs() }.canonicalFile
         try {
-            val extracted = mutableListOf<File>()
-            ZipFile(zipFile).use { zf ->
-                val entries = zf.entries()
-                while (entries.hasMoreElements()) {
-                    val entry = entries.nextElement()
-                    val name = entry.name.replace('\\', '/')
-                    if (entry.isDirectory || name.startsWith("__MACOSX/") || name.contains("/.") || name.startsWith(".")) {
-                        continue
-                    }
-                    // 防 Zip Slip
-                    val target = File(workDir, name).canonicalFile
-                    if (!target.path.startsWith(workDir.canonicalPath)) continue
-                    target.parentFile?.mkdirs()
-                    zf.getInputStream(entry).use { input ->
-                        FileOutputStream(target).use { output -> input.copyTo(output) }
-                    }
-                    extracted += target
-                }
-            }
+            val extracted = extractZipEntriesSmart(zipFile, workDir)
             if (extracted.isEmpty()) {
                 out += ImportItemResult(archiveName, SourceCategory.UNKNOWN, false, "压缩包为空")
                 return
@@ -307,7 +292,7 @@ object SourceAutoImporter {
                 if (lower.endsWith(".zip")) {
                     importZipArchive(context, f, relName, out)
                 } else {
-                    if (lower.endsWith(".webox.js") || lower.endsWith(".webox.enc")) weboxTouched = true
+                    if (lower.endsWith(".webox.js") || lower.endsWith(".webox.enc") || lower.endsWith(".enc")) weboxTouched = true
                     val mappedWeboxName = weboxRenameMap[f.name]
                     val mappedLxName = lxNameMap[f.name]
                     routeSingleFile(
@@ -353,8 +338,8 @@ object SourceAutoImporter {
             return
         }
 
-        // 2. WeBox 脚本（.webox.js / .webox.enc）
-        if (lower.endsWith(".webox.js") || lower.endsWith(".webox.enc")) {
+        // 2. WeBox 脚本（.webox.js / .webox.enc / .enc）
+        if (lower.endsWith(".webox.js") || lower.endsWith(".webox.enc") || lower.endsWith(".enc")) {
             val targetName = weboxMappedName?.takeIf { it.isNotBlank() } ?: baseName
             val dest = File(HostReflectBridge.weboxDir(context), targetName)
             val copied = runCatching { file.copyTo(dest, overwrite = true) }
@@ -819,6 +804,89 @@ object SourceAutoImporter {
             clean.endsWith("/repo")
         ) return true
         return false
+    }
+
+    /**
+     * 兼容 Windows GBK/CP936 中文文件名与重复 entry 名的智能解压：
+     * 1. 先按 UTF-8 试读（校验是否出现乱码替换符 `\uFFFD` 或 `Duplicate entry name`）；
+     * 2. 若包含非 UTF-8 中文名（常见于 Windows 自带压缩/WinRAR/360 压缩），自动切换 GBK 编码流式解压；
+     * 3. 遇到重名文件自动追加序号，绝不抛 Duplicate entry name。
+     */
+    private fun extractZipEntriesSmart(zipFile: File, workDir: File): MutableList<File> {
+        val gbk = runCatching { Charset.forName("GBK") }.getOrDefault(Charsets.UTF_8)
+        val useGbk = runCatching {
+            var hasGarbled = false
+            ZipFile(zipFile).use { zf ->
+                val en = zf.entries()
+                while (en.hasMoreElements()) {
+                    val n = en.nextElement().name
+                    if (n.indexOf('\uFFFD') >= 0) {
+                        hasGarbled = true
+                        break
+                    }
+                }
+            }
+            hasGarbled
+        }.getOrDefault(true)
+
+        val charset = if (useGbk) gbk else Charsets.UTF_8
+        val extracted = mutableListOf<File>()
+        val usedPaths = HashSet<String>()
+
+        fun extractWithStream(cs: Charset) {
+            val zis = if (android.os.Build.VERSION.SDK_INT >= 24) {
+                ZipInputStream(FileInputStream(zipFile), cs)
+            } else {
+                ZipInputStream(FileInputStream(zipFile))
+            }
+            zis.use { stream ->
+                var idx = 0
+                while (true) {
+                    val entry = stream.nextEntry ?: break
+                    idx++
+                    val rawName = entry.name.replace('\\', '/')
+                    if (entry.isDirectory || rawName.startsWith("__MACOSX/") || rawName.contains("/.") || rawName.startsWith(".")) {
+                        stream.closeEntry()
+                        continue
+                    }
+                    // 清理异常控制字符，保证可落盘
+                    val safeRel = rawName.split('/').filter { it.isNotBlank() && it != ".." && it != "." }
+                        .joinToString("/") { seg -> seg.replace('\uFFFD', '_') }
+                    if (safeRel.isBlank()) {
+                        stream.closeEntry()
+                        continue
+                    }
+                    var target = File(workDir, safeRel).canonicalFile
+                    if (!target.path.startsWith(workDir.canonicalPath)) {
+                        stream.closeEntry()
+                        continue
+                    }
+                    if (!usedPaths.add(target.path.lowercase(Locale.ROOT))) {
+                        val dot = target.name.indexOf('.')
+                        val newName = if (dot > 0) {
+                            "${target.name.substring(0, dot)}_$idx${target.name.substring(dot)}"
+                        } else {
+                            "${target.name}_$idx"
+                        }
+                        target = File(target.parentFile, newName).canonicalFile
+                        usedPaths.add(target.path.lowercase(Locale.ROOT))
+                    }
+                    target.parentFile?.mkdirs()
+                    FileOutputStream(target).use { output -> stream.copyTo(output) }
+                    extracted += target
+                    stream.closeEntry()
+                }
+            }
+        }
+
+        try {
+            extractWithStream(charset)
+        } catch (_: Throwable) {
+            extracted.clear()
+            usedPaths.clear()
+            extractWithStream(gbk)
+        }
+        return extracted
     }
 
     private fun persistFile(context: Context, dirName: String, src: File): File {
