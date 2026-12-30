@@ -2,8 +2,8 @@
   "id": "com.aiotv.kids",
   "tabLabel": "少儿",
   "entryClass": "com.aiotv.kids.KidsPlugin",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Community",
-  "description": "客厅少儿乐园：分龄儿歌动画与动画电影直连、4款遥控器益智小游戏、轻快八音盒BGM与互动音效、动画过渡及家长时长锁护眼模式",
+  "description": "梦幻糖果风少儿乐园：20大少儿动画电影分类与自由搜索直连播放、6款共69关益智闯关游戏、八音盒BGM音效与家长时长锁",
   "minApiVersion": 1
 }
