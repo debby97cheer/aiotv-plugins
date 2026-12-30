@@ -233,7 +233,20 @@ gradle :plugin-demo:assembleRelease --no-daemon
 
 ---
 
-### 6. 在线插件仓库清单协议（`registry.json`）与全 GitHub 社区自动发现
+### 6. 性能分级与焦点动效规范（v1.3.22+）
+
+宿主 `DevicePerf` 按硬件参数自动划分三档（亦可在设置中手动覆盖）：
+- **低配省内存（LOW）**：`isLowRamDevice`、堆上限 `<= 192 MB`、物理内存 `<= 2.45 GB`，或「`<= 4` 核 + Android 9 以下 + 内存 `<= 3.2 GB`」的老盒子（如 N1）→ 关闭焦点缩放与过渡动效，确保流畅不卡顿；
+- **均衡模式（BALANCED）**：3~4 GB 主流电视/盒子 → 140ms 轻快缩放过渡；
+- **高配全特效（HIGH）**：物理内存 `>= 5 GB` 且 CPU `>= 6` 核且堆上限 `>= 256 MB` 的高配设备 → 开启物理阻尼弹簧缩放、轻度浮起光晕投影与斜向镜面掠光动效。
+
+**插件适配规范**：
+1. **同构 Compose 插件**：直接复用宿主 `FocusableTile` 即可零代码自动继承三档焦点动效；
+2. **纯原生 View / 第三方插件**：读取 `AioHostContext.isLowEndDevice`——高配/均衡（`!host.isLowEndDevice`）建议为卡片焦点添加 `ViewPropertyAnimator` 弹簧缩放（`scale=1.04f`、`OvershootInterpolator(1.2f)`、`160ms`）与柔光描边；低配（`host.isLowEndDevice`）直接切静态高亮边框、关闭属性动画。
+
+---
+
+### 7. 在线插件仓库清单协议（`registry.json`）与全 GitHub 社区自动发现
 
 AioTVLauncher（v1.3.15+）支持全 GitHub 自动发现：开发者只需将公开仓库命名为 `aiotv-plugin-xxx` / `aiotv-plugins-xxx`（或添加 `aiotv-plugin` Topic 标签）并在 Release 上传含 `assets/aiotv-plugin.json` 的插件包，无需提 PR，所有用户在 App 内点击「发现社区插件」或直接粘贴 GitHub 仓库/Release 链接即可自动走国内镜像识别安装与追更。
 
