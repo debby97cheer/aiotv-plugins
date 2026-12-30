@@ -167,8 +167,8 @@
                         "description":  "原生遥控器资源库目录，支持80页离线缓存+海报磁盘缓存、网页验证工具栏焦点桥接与点击海报搜番号直连播放",
                         "apkFile":  "aiotv-plugin-ltx-v1.0.4.apk",
                         "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-ltx-v1.0.4.apk",
-                        "sizeBytes":  754699,
-                        "sha256":  "2bf6a7c457ce7847fd2378b950a2a38689db6467dd1fb3e41fb232af18ec9595",
+                        "sizeBytes":  754688,
+                        "sha256":  "24d4d47b708d38d8c2327ba4fde3101a49136f220ab4c92e2d812acb8c95579b",
                         "minApiVersion":  1
                     },
                     {
