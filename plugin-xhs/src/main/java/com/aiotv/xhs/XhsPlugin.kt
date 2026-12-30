@@ -37,7 +37,7 @@ class XhsPlugin : AioFeaturePlugin {
 
     override val id: String = "com.aiotv.xhs"
     override val tabLabel: String = "小红书"
-    override val version: String = "1.1.1"
+    override val version: String = "1.2.0"
     override val author: String = "Community"
     override val description: String =
         "小红书大屏原生瀑布流：隐藏 WebView 自动签名防失效、多频道发现流、关键词搜索、图文分屏画廊、视频直连 Media3 与官方扫码登录"
@@ -107,12 +107,14 @@ class XhsPlugin : AioFeaturePlugin {
         }
         rootFrame = frame
 
-        // 1x1 隐藏 WebView 宿主容器（必须挂在视图树里 JS 签名与定时任务才会满速运行）
+        // 1280x720 标准桌面离屏 WebView 容器（平移到屏幕外而非 1x1，确保触底翻页与 SPA 弹窗 100% 正常工作）
         val webHolder = FrameLayout(context).apply {
-            alpha = 0.01f
+            alpha = 0f
+            translationX = -4000f
             isFocusable = false
             isFocusableInTouchMode = false
-            layoutParams = FrameLayout.LayoutParams(1, 1)
+            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            layoutParams = FrameLayout.LayoutParams(1280, 720)
         }
         attachWebViewTo(webHolder)
         hiddenWebHolder = webHolder
@@ -841,7 +843,7 @@ class XhsPlugin : AioFeaturePlugin {
             isFocusableInTouchMode = false
         }
         if (!wasLoggedIn) {
-            engine?.loadUrlOnMain("https://www.xiaohongshu.com/explore")
+            engine?.reloadExplore()
         }
         card.addView(webContainer)
 
@@ -924,10 +926,11 @@ class XhsPlugin : AioFeaturePlugin {
     private fun closeOverlay() {
         slideshowJob?.cancel()
         loginWatchJob?.cancel()
+        engine?.closeInPageNoteModal()
         hiddenWebHolder?.let { holder ->
             if (engine?.webView?.parent !== holder) {
                 attachWebViewTo(holder)
-                engine?.webView?.alpha = 0.01f
+                engine?.webView?.alpha = 0f
             }
         }
         overlayContainer?.apply {

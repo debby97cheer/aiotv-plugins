@@ -1,7 +1,7 @@
 {
     "schemaVersion":  1,
     "repository":  "https://github.com/debby97cheer/aiotv-plugins",
-    "updatedAt":  "2026-12-30T09:08:38+08:00",
+    "updatedAt":  "2026-12-30T10:43:19+08:00",
     "plugins":  [
                     {
                         "id":  "official.store",
@@ -214,20 +214,6 @@
                         "minApiVersion":  1
                     },
                     {
-                        "id":  "com.aiotv.xhs",
-                        "name":  "小红书 TV",
-                        "tabLabel":  "小红书",
-                        "category":  "社区",
-                        "version":  "1.1.1",
-                        "author":  "Community",
-                        "description":  "小红书大屏原生瀑布流：官方页面驱动+全局Hook+DOM四重兜底、扫码自动感知登录、多图/视频Media3与网页双播、稳定评论与红心点赞收藏",
-                        "apkFile":  "aiotv-plugin-xhs-v1.1.1.apk",
-                        "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-xhs-v1.1.1.apk",
-                        "sizeBytes":  698584,
-                        "sha256":  "5f56590bfb7f39b33df3533770ff935478880cf64fa28234ddb77efc011f4ffe",
-                        "minApiVersion":  1
-                    },
-                    {
                         "id":  "com.aiotv.boxmanager",
                         "name":  "盒子管家与万能导源",
                         "tabLabel":  "管家",
@@ -239,6 +225,20 @@
                         "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-boxmanager-v1.2.3.apk",
                         "sizeBytes":  790728,
                         "sha256":  "c7a556c9e82ab062e2fc84b36be99f913cc8697fc3a61d1d52a882d573608740",
+                        "minApiVersion":  1
+                    },
+                    {
+                        "id":  "com.aiotv.xhs",
+                        "name":  "小红书 TV",
+                        "tabLabel":  "小红书",
+                        "category":  "社区",
+                        "version":  "1.2.0",
+                        "author":  "Community",
+                        "description":  "小红书大屏原生瀑布流：1280x720离屏SPA常驻秒开详情与无限翻页、Hook直取无水印视频(Media3直播)与热门评论、扫码自动登录及红心收藏",
+                        "apkFile":  "aiotv-plugin-xhs-v1.2.0.apk",
+                        "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-xhs-v1.2.0.apk",
+                        "sizeBytes":  697918,
+                        "sha256":  "22c398c7f48185429898d6527971f6e54874e3771fde6bcb6ce69a8fe90edd07",
                         "minApiVersion":  1
                     }
                 ]

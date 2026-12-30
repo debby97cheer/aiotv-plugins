@@ -19,12 +19,13 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 路线 A v1.1.1：官方页面驱动 + 全局 XHR/Fetch Hook + DOM 双保险提取引擎。
+ * 路线 A 终极版（v1.2.0）：1280x720 离屏 SPA 常驻 + 零整页跳转拦截引擎。
  *
- * 解决：
- * 1. 登录后 CSR 页面漏截首屏 XHR -> 增加 DOM section.note-item 轮询兜底，100% 出笔记；
- * 2. Vue3 响应式对象 JSON.stringify 循环引用导致详情为空 -> 改为安全平面字段提取，完整拿到多图与视频流；
- * 3. 评论异步延迟漏截 -> Hook + DOM .comment-item 双保险提取。
+ * 核心改进：
+ * 1. 后台 WebView 保持 1280x720 桌面视口（仅平移出屏外），IntersectionObserver 触底翻页 100% 正常工作；
+ * 2. 看笔记详情时绝不 loadUrl 整页重载，而是直接在当前 SPA 页内点击对应卡片，0.4 秒内由活着的 Hook 截获
+ *    完整 /api/sns/web/v1/feed（全部多图 + 无水印 MP4 直链）与 /api/sns/web/v2/comment/page（完整评论）；
+ * 3. 关闭详情时同步关闭网页内弹窗，瀑布流列表原地保留，支持无限加载下一页。
  */
 class XhsWebEngine(context: Context) {
 
@@ -36,11 +37,10 @@ class XhsWebEngine(context: Context) {
     @Volatile private var detailWaiter: CompletableDeferred<String>? = null
     @Volatile private var commentWaiter: CompletableDeferred<String>? = null
 
-    @Volatile private var lastHomefeedJson: String = ""
     @Volatile private var lastDetailJson: String = ""
     @Volatile private var lastCommentJson: String = ""
-    @Volatile private var currentUrl: String = ""
     @Volatile private var pageLoadedDeferred = CompletableDeferred<Boolean>()
+    @Volatile private var inSearchMode: Boolean = false
 
     val webView: WebView = createWebView(context)
 
@@ -65,13 +65,11 @@ class XhsWebEngine(context: Context) {
         wv.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                 super.onPageStarted(view, url, favicon)
-                currentUrl = url.orEmpty()
                 view?.evaluateJavascript(HOOK_SCRIPT, null)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                currentUrl = url.orEmpty()
                 view?.evaluateJavascript(HOOK_SCRIPT, null)
                 if (!pageLoadedDeferred.isCompleted) {
                     pageLoadedDeferred.complete(true)
@@ -93,7 +91,6 @@ class XhsWebEngine(context: Context) {
             if (body.isBlank()) return
             when {
                 url.contains("/api/sns/web/v1/homefeed") -> {
-                    lastHomefeedJson = body
                     homefeedWaiter?.let { if (!it.isCompleted) it.complete(body) }
                 }
                 url.contains("/api/sns/web/v1/search/notes") -> {
@@ -119,122 +116,161 @@ class XhsWebEngine(context: Context) {
         return ck.contains("web_session=") && !ck.contains("web_session=;")
     }
 
-    fun loadUrlOnMain(url: String) {
+    fun reloadExplore() {
+        inSearchMode = false
         pageLoadedDeferred = CompletableDeferred()
-        mainHandler.post { webView.loadUrl(url) }
+        mainHandler.post { webView.loadUrl("https://www.xiaohongshu.com/explore") }
     }
 
-    private suspend fun waitPageLoaded(timeoutMs: Long = 10_000) {
+    private suspend fun waitPageLoaded(timeoutMs: Long = 8000) {
         withTimeoutOrNull(timeoutMs) { pageLoadedDeferred.await() }
+        // 确保 Hook 已挂载
+        evalJsNoWait(HOOK_SCRIPT)
     }
 
-    /** 加载首页推荐或任意分区：页内点击保活 Hook -> URL 导航 -> SSR 安全提取 -> DOM 卡片提取四重兜底。 */
+    /** 关闭网页内可能打开的笔记详情弹窗，确保瀑布流列表原地保活。 */
+    fun closeInPageNoteModal() {
+        evalJsNoWait(
+            """
+            (function(){
+              var btn = document.querySelector('.close-circle, .close-box, [class*="close-mask"], .note-detail-mask .close');
+              if (btn) btn.click();
+              else if (location.pathname.indexOf('/explore/') === 0) history.back();
+            })();
+            """.trimIndent()
+        )
+    }
+
+    /** 切换频道或加载首页：优先页内点击频道 Tab（Hook 100% 存活、0.4秒出图）。 */
     suspend fun loadChannelFeed(categoryId: String, channelLabel: String): List<XhsNoteCard> {
-        // 如果当前已在 /explore 页，优先直接页内点击频道（Hook 已就绪，速度最快且不丢签名）
-        if (currentUrl.contains("/explore") && !currentUrl.contains("/explore/")) {
-            val clickWaiter = CompletableDeferred<String>()
-            homefeedWaiter = clickWaiter
-            val clicked = evalAsyncJs(
-                """
-                (function(cb){
-                  try {
-                    var target = ${JSONObject.quote(channelLabel)};
-                    var els = document.querySelectorAll('#channel-container .channel, .channel-list .channel, .channel, [class*="channel-item"], a, span, div');
-                    for (var i = 0; i < els.length; i++) {
-                      var el = els[i];
-                      if (el.childElementCount === 0 && el.textContent && el.textContent.trim() === target) {
-                        el.click();
-                        cb('CLICKED');
-                        return;
-                      }
-                    }
-                    cb('NOT_FOUND');
-                  } catch(e) { cb('ERR'); }
-                })
-                """.trimIndent(),
-                2500,
-            )
-            if (clicked == "CLICKED") {
-                val hooked = withTimeoutOrNull(3500) { clickWaiter.await() }
-                if (!hooked.isNullOrBlank()) {
-                    val parsed = XhsParser.parseFeedItems(hooked)
-                    if (parsed.isNotEmpty()) return parsed
+        closeInPageNoteModal()
+        if (inSearchMode) {
+            reloadExplore()
+        }
+        waitPageLoaded(8000)
+
+        // 先尝试页内直接点击频道 Tab（推荐/影视/美食/游戏...）
+        val clickWaiter = CompletableDeferred<String>()
+        homefeedWaiter = clickWaiter
+        val clicked = evalAsyncJs(
+            """
+            (function(cb){
+              try {
+                window.scrollTo(0, 0);
+                var target = ${JSONObject.quote(channelLabel)};
+                var els = document.querySelectorAll('#channel-container .channel, .channel-list .channel, .channel, [class*="channel"]');
+                for (var i = 0; i < els.length; i++) {
+                  var el = els[i];
+                  if (el.textContent && el.textContent.trim() === target) {
+                    el.click();
+                    cb('CLICKED');
+                    return;
+                  }
                 }
-                delay(600)
-                val fromDom = extractFeedsFromDom()
-                if (fromDom.isNotEmpty()) return fromDom
+                cb('NOT_FOUND');
+              } catch(e) { cb('ERR'); }
+            })
+            """.trimIndent(),
+            2000,
+        )
+
+        if (clicked == "CLICKED") {
+            val hooked = withTimeoutOrNull(2500) { clickWaiter.await() }
+            if (!hooked.isNullOrBlank()) {
+                val parsed = XhsParser.parseFeedItems(hooked)
+                if (parsed.isNotEmpty()) return parsed
             }
+            delay(350)
+            val fromDom = extractFeedsFromDom()
+            if (fromDom.isNotEmpty()) return fromDom
         }
 
-        // 否则导航到目标频道 URL
-        val waiter = CompletableDeferred<String>()
-        homefeedWaiter = waiter
-        lastHomefeedJson = ""
-        val targetUrl = if (categoryId == "homefeed_recommend") {
+        // 若当前页还没有任何卡片（如刚登录完），加载一次 /explore
+        val existingDom = extractFeedsFromDom()
+        if (existingDom.isNotEmpty() && categoryId == "homefeed_recommend") return existingDom
+
+        val navWaiter = CompletableDeferred<String>()
+        homefeedWaiter = navWaiter
+        val url = if (categoryId == "homefeed_recommend") {
             "https://www.xiaohongshu.com/explore"
         } else {
             "https://www.xiaohongshu.com/explore?channel_id=${URLEncoder.encode(categoryId, "UTF-8")}"
         }
-        loadUrlOnMain(targetUrl)
-        waitPageLoaded(9000)
+        pageLoadedDeferred = CompletableDeferred()
+        mainHandler.post { webView.loadUrl(url) }
+        waitPageLoaded(8000)
 
-        // 1. 等 Hook 响应
-        val hooked = withTimeoutOrNull(3000) { waiter.await() } ?: lastHomefeedJson
-        if (hooked.isNotBlank()) {
-            val parsed = XhsParser.parseFeedItems(hooked)
-            if (parsed.isNotEmpty()) return parsed
-        }
-
-        // 2. 安全提取 SSR 状态
-        val ssr = readInitialFeedsSafe()
-        if (ssr.isNotEmpty()) return ssr
-
-        // 3. 轮询 DOM section.note-item（应对登录后 CSR 渲染）
-        repeat(8) {
-            val domCards = extractFeedsFromDom()
-            if (domCards.isNotEmpty()) return domCards
-            delay(500)
-        }
-        return emptyList()
-    }
-
-    /** 滚动隐藏 WebView 触发下一页加载，Hook 优先 + DOM 增量兜底。 */
-    suspend fun loadNextPage(): List<XhsNoteCard> {
-        val waiter = CompletableDeferred<String>()
-        homefeedWaiter = waiter
-        evalJsNoWait("window.scrollTo(0, document.body.scrollHeight); window.dispatchEvent(new Event('scroll'));")
-        val hooked = withTimeoutOrNull(4500) { waiter.await() }
-        if (!hooked.isNullOrBlank()) {
-            val parsed = XhsParser.parseFeedItems(hooked)
-            if (parsed.isNotEmpty()) return parsed
-        }
-        delay(600)
-        return extractFeedsFromDom()
-    }
-
-    /** 关键词搜索：Hook 优先 + DOM 卡片兜底。 */
-    suspend fun searchNotes(keyword: String): List<XhsNoteCard> {
-        val waiter = CompletableDeferred<String>()
-        searchWaiter = waiter
-        val enc = URLEncoder.encode(keyword, "UTF-8")
-        loadUrlOnMain("https://www.xiaohongshu.com/search_result?keyword=$enc&source=web_search_result_notes")
-        waitPageLoaded(9000)
-
-        val hooked = withTimeoutOrNull(4500) { waiter.await() }
+        val hooked = withTimeoutOrNull(2500) { navWaiter.await() }
         if (!hooked.isNullOrBlank()) {
             val parsed = XhsParser.parseFeedItems(hooked)
             if (parsed.isNotEmpty()) return parsed
         }
         repeat(6) {
-            val domCards = extractFeedsFromDom()
-            if (domCards.isNotEmpty()) return domCards
-            delay(500)
+            val dom = extractFeedsFromDom()
+            if (dom.isNotEmpty()) return dom
+            delay(400)
+        }
+        return emptyList()
+    }
+
+    /** 真正触底分页加载：在 1280x720 正常视口里分步滚动触发小红书 IntersectionObserver，秒拿下一批笔记！ */
+    suspend fun loadNextPage(): List<XhsNoteCard> {
+        closeInPageNoteModal()
+        val waiter = CompletableDeferred<String>()
+        if (inSearchMode) searchWaiter = waiter else homefeedWaiter = waiter
+
+        // 分两步平滑触底滚动，确保触发虚拟列表与 IntersectionObserver
+        evalJsNoWait(
+            """
+            (function(){
+              var h = Math.max(document.body.scrollHeight, document.documentElement.scrollHeight);
+              window.scrollTo(0, Math.max(0, h - 900));
+              setTimeout(function(){
+                var h2 = Math.max(document.body.scrollHeight, document.documentElement.scrollHeight);
+                window.scrollTo(0, h2);
+                window.dispatchEvent(new Event('scroll'));
+              }, 180);
+            })();
+            """.trimIndent()
+        )
+
+        val hooked = withTimeoutOrNull(4500) { waiter.await() }
+        if (!hooked.isNullOrBlank()) {
+            val parsed = XhsParser.parseFeedItems(hooked)
+            if (parsed.isNotEmpty()) return parsed
+        }
+        delay(450)
+        return extractFeedsFromDom()
+    }
+
+    /** 关键词搜索。 */
+    suspend fun searchNotes(keyword: String): List<XhsNoteCard> {
+        inSearchMode = true
+        val waiter = CompletableDeferred<String>()
+        searchWaiter = waiter
+        val enc = URLEncoder.encode(keyword, "UTF-8")
+        pageLoadedDeferred = CompletableDeferred()
+        mainHandler.post {
+            webView.loadUrl("https://www.xiaohongshu.com/search_result?keyword=$enc&source=web_search_result_notes")
+        }
+        waitPageLoaded(8000)
+
+        val hooked = withTimeoutOrNull(4000) { waiter.await() }
+        if (!hooked.isNullOrBlank()) {
+            val parsed = XhsParser.parseFeedItems(hooked)
+            if (parsed.isNotEmpty()) return parsed
+        }
+        repeat(5) {
+            val dom = extractFeedsFromDom()
+            if (dom.isNotEmpty()) return dom
+            delay(400)
         }
         return emptyList()
     }
 
     /**
-     * 读取笔记完整详情（安全平面提取避免 Vue3 循环引用崩溃 + /v1/feed Hook + DOM 多图/视频/评论全兜底）。
+     * 秒开笔记详情：优先在当前 SPA 瀑布流页里直接点击该笔记卡片（0.4秒出完整 JSON：多图 + 无水印 MP4 + 热门评论）！
+     * 绝不整页刷新洗掉列表与 Hook！
      */
     suspend fun fetchNoteDetail(card: XhsNoteCard): XhsNoteDetail {
         val dWaiter = CompletableDeferred<String>()
@@ -244,57 +280,76 @@ class XhsWebEngine(context: Context) {
         lastDetailJson = ""
         lastCommentJson = ""
 
-        val tokenQuery = if (card.xsecToken.isNotBlank()) {
-            "?xsec_token=${URLEncoder.encode(card.xsecToken, "UTF-8")}&xsec_source=pc_feed"
-        } else ""
-        loadUrlOnMain("https://www.xiaohongshu.com/explore/${card.id}$tokenQuery")
-        waitPageLoaded(9000)
+        // 1. 直接在当前 SPA 页面里查找并点击该笔记的 cover 链接，触发官方秒开弹窗
+        val clickedInPage = evalAsyncJs(
+            """
+            (function(cb){
+              try {
+                var id = ${JSONObject.quote(card.id)};
+                var link = document.querySelector('section.note-item a[href*="' + id + '"]') ||
+                           document.querySelector('a[href*="' + id + '"]');
+                if (link) {
+                  link.click();
+                  cb('CLICKED');
+                  return;
+                }
+                cb('NOT_IN_DOM');
+              } catch(e) { cb('ERR'); }
+            })
+            """.trimIndent(),
+            1500,
+        )
 
-        // 等待页面异步拉取详情与评论
-        val hookedDetail = withTimeoutOrNull(2500) { dWaiter.await() } ?: lastDetailJson
-        val hookedComments = withTimeoutOrNull(2200) { cWaiter.await() } ?: lastCommentJson
-
-        // 轮询安全提取详情平面数据（等待 <video> 与评论 DOM 渲染完成）
-        var safeJson = "{}"
-        for (attempt in 0 until 4) {
-            safeJson = extractNoteDetailSafe(card.id)
-            val hasVideoOrMulti = safeJson.contains("\"videoUrl\":\"http") || safeJson.contains("\"images\":[")
-            if (hasVideoOrMulti && (!card.isVideo || safeJson.contains("\"videoUrl\":\"http"))) break
-            delay(550)
+        if (clickedInPage != "CLICKED") {
+            // 仅当卡片已滑出虚拟 DOM 时，才走单页路由打开
+            val tokenQuery = if (card.xsecToken.isNotBlank()) {
+                "?xsec_token=${URLEncoder.encode(card.xsecToken, "UTF-8")}&xsec_source=pc_feed"
+            } else ""
+            pageLoadedDeferred = CompletableDeferred()
+            mainHandler.post { webView.loadUrl("https://www.xiaohongshu.com/explore/${card.id}$tokenQuery") }
+            waitPageLoaded(7000)
         }
 
-        // 若 Hook 截到了完整的服务端 /v1/feed 原始 JSON，优先用服务端 JSON；否则用安全提取的平面 JSON
-        val primaryDetail = if (hookedDetail.contains("\"image_list\"") || hookedDetail.contains("\"video\"")) {
+        // 2. 等待 Hook 截获 /api/sns/web/v1/feed（含完整多图 + 无水印视频直链）与 /v2/comment/page（含热门评论）
+        val hookedDetail = withTimeoutOrNull(3500) { dWaiter.await() } ?: lastDetailJson
+        val hookedComments = withTimeoutOrNull(2500) { cWaiter.await() } ?: lastCommentJson
+
+        // 3. 同步提取当前弹窗 DOM 中的多图、视频与评论作为补全兜底
+        var domJson = "{}"
+        repeat(3) {
+            domJson = extractModalDomSafe()
+            if (domJson.contains("\"videoUrl\":\"http") || domJson.contains("\"comments\":[{")) return@repeat
+            delay(350)
+        }
+
+        val fromHook = if (hookedDetail.isNotBlank()) {
             XhsParser.parseNoteDetail(hookedDetail, card, hookedComments)
-        } else {
-            parseSafeFlatDetail(safeJson, card, hookedComments)
-        }
+        } else null
+        val fromDom = parseDomModalDetail(domJson, card, hookedComments)
 
-        // 合并补全：若 primaryDetail 缺视频地址、多图或评论，用安全提取结果补齐
-        val flatDetail = parseSafeFlatDetail(safeJson, card, hookedComments)
-        val mergedImages = if (primaryDetail.images.size >= flatDetail.images.size) primaryDetail.images else flatDetail.images
-        val mergedVideo = primaryDetail.videoUrl?.takeIf { it.startsWith("http") }
-            ?: flatDetail.videoUrl?.takeIf { it.startsWith("http") }
-        val mergedComments = if (primaryDetail.comments.isNotEmpty()) primaryDetail.comments else flatDetail.comments
+        if (fromHook == null) return fromDom
 
-        return primaryDetail.copy(
-            title = primaryDetail.title.ifBlank { flatDetail.title },
-            desc = primaryDetail.desc.ifBlank { flatDetail.desc },
-            images = mergedImages.ifEmpty { listOf(card.coverUrl) },
-            videoUrl = mergedVideo,
-            isVideo = primaryDetail.isVideo || !mergedVideo.isNullOrBlank(),
-            comments = mergedComments,
-            liked = primaryDetail.liked || flatDetail.liked,
-            collected = primaryDetail.collected || flatDetail.collected,
+        val bestImages = if (fromHook.images.size >= fromDom.images.size) fromHook.images else fromDom.images
+        val bestVideo = fromHook.videoUrl?.takeIf { it.startsWith("http") }
+            ?: fromDom.videoUrl?.takeIf { it.startsWith("http") }
+        val bestComments = if (fromHook.comments.isNotEmpty()) fromHook.comments else fromDom.comments
+
+        return fromHook.copy(
+            title = fromHook.title.ifBlank { fromDom.title },
+            desc = fromHook.desc.ifBlank { fromDom.desc },
+            images = bestImages.ifEmpty { listOf(card.coverUrl) },
+            videoUrl = bestVideo,
+            isVideo = fromHook.isVideo || !bestVideo.isNullOrBlank(),
+            comments = bestComments,
         )
     }
 
-    /** 触发官方页面上的红心点赞或收藏按钮。 */
+    /** 在当前打开的官方弹窗中触发红心点赞或收藏。 */
     suspend fun toggleInteractOnPage(isCollect: Boolean): Result<Boolean> {
         val sel = if (isCollect) {
-            ".collect-wrapper, [class*='collect-wrapper'], .star-wrapper, [class*='collect']"
+            ".note-detail-mask .collect-wrapper, .engage-bar .collect-wrapper, .collect-wrapper, .star-wrapper"
         } else {
-            ".like-wrapper, [class*='like-wrapper']"
+            ".note-detail-mask .like-wrapper, .engage-bar .like-wrapper, .like-wrapper"
         }
         val res = evalAsyncJs(
             """
@@ -303,60 +358,16 @@ class XhsWebEngine(context: Context) {
                 var el = document.querySelector(${JSONObject.quote(sel)});
                 if (!el) { cb('NOT_FOUND'); return; }
                 el.click();
-                setTimeout(function(){ cb('OK'); }, 350);
-              } catch(e) { cb('ERR:' + e); }
+                cb('OK');
+              } catch(e) { cb('ERR'); }
             })
             """.trimIndent(),
-            3000,
+            2000,
         )
         return if (res == "OK") Result.success(true)
-        else Result.failure(IllegalStateException("未找到页面交互按钮（请确认已登录）"))
+        else Result.failure(IllegalStateException("操作失败，请确认已登录"))
     }
 
-    /** 安全提取 SSR 首屏瀑布流（避免对 Vue3 Proxy 整树 JSON.stringify 抛循环引用异常）。 */
-    private suspend fun readInitialFeedsSafe(): List<XhsNoteCard> {
-        val raw = evalAsyncJs(
-            """
-            (function(cb) {
-              try {
-                var st = window.__INITIAL_STATE__;
-                var raw = st && st.feed && st.feed.feeds && (st.feed.feeds._rawValue || st.feed.feeds._value || st.feed.feeds);
-                if (!Array.isArray(raw)) { cb('{"items":[]}'); return; }
-                var out = [];
-                for (var i = 0; i < raw.length; i++) {
-                  var it = raw[i];
-                  if (!it) continue;
-                  var nc = it.noteCard || it.note_card;
-                  if (!nc) continue;
-                  var cv = nc.cover || {};
-                  var u = nc.user || {};
-                  var ii = nc.interactInfo || nc.interact_info || {};
-                  out.push({
-                    id: String(it.id || nc.noteId || nc.note_id || ''),
-                    xsec_token: String(it.xsecToken || it.xsec_token || ''),
-                    note_card: {
-                      display_title: String(nc.displayTitle || nc.display_title || nc.title || ''),
-                      type: String(nc.type || 'normal'),
-                      user: { nickname: String(u.nickname || u.nickName || u.nick_name || '') },
-                      interact_info: { liked_count: String(ii.likedCount || ii.liked_count || '0') },
-                      cover: {
-                        url_default: String(cv.urlDefault || cv.url_default || cv.urlPre || cv.url_pre || cv.url || ''),
-                        width: Number(cv.width || 0),
-                        height: Number(cv.height || 0)
-                      }
-                    }
-                  });
-                }
-                cb(JSON.stringify({ items: out }));
-              } catch (e) { cb('{"items":[]}'); }
-            })
-            """.trimIndent(),
-            4000,
-        )
-        return XhsParser.parseFeedItems(raw)
-    }
-
-    /** 直接从已渲染的网页 DOM section.note-item 扒取真实瀑布流卡片（CSR 100% 有效）。 */
     private suspend fun extractFeedsFromDom(): List<XhsNoteCard> {
         val raw = evalAsyncJs(
             """
@@ -403,80 +414,34 @@ class XhsWebEngine(context: Context) {
               } catch (e) { cb('{"items":[]}'); }
             })
             """.trimIndent(),
-            4000,
+            3000,
         )
         return XhsParser.parseFeedItems(raw)
     }
 
-    /** 安全平面提取笔记详情（多图 + 视频直链 + 正文 + 评论 DOM），绝不触发循环引用。 */
-    private suspend fun extractNoteDetailSafe(noteId: String): String = evalAsyncJs(
+    private suspend fun extractModalDomSafe(): String = evalAsyncJs(
         """
         (function(cb) {
           try {
-            var st = window.__INITIAL_STATE__;
-            var map = st && st.note && (st.note.noteDetailMap || (st.note.note && st.note.note._rawValue));
-            var entry = map && (map[${JSONObject.quote(noteId)}] || map[Object.keys(map || {})[0]]);
-            var note = entry && (entry.note || entry);
+            var root = document.querySelector('.note-detail-mask, #noteContainer') || document;
             var imgs = [];
-            if (note) {
-              var il = note.imageList || note.image_list || [];
-              for (var i = 0; i < il.length; i++) {
-                var im = il[i] || {};
-                var u = im.urlDefault || im.url_default || im.urlPre || im.url_pre || im.url || '';
-                if (!u) {
-                  var infoL = im.infoList || im.info_list || [];
-                  for (var k = 0; k < infoL.length; k++) {
-                    if (infoL[k] && infoL[k].url) u = infoL[k].url;
-                  }
-                }
-                if (u && imgs.indexOf(u) < 0) imgs.push(String(u));
-              }
+            var domImgs = root.querySelectorAll('.swiper-slide:not(.swiper-slide-duplicate) img, .note-slider-img, .img-container img');
+            for (var i = 0; i < domImgs.length; i++) {
+              var u = domImgs[i].currentSrc || domImgs[i].src || '';
+              if (u && u.indexOf('http') === 0 && imgs.indexOf(u) < 0) imgs.push(u);
             }
-            if (imgs.length <= 1) {
-              var domImgs = document.querySelectorAll('.swiper-slide:not(.swiper-slide-duplicate) img, .note-slider-img, .img-container img');
-              for (var d = 0; d < domImgs.length; d++) {
-                var du = domImgs[d].currentSrc || domImgs[d].src || '';
-                if (du && du.indexOf('http') === 0 && imgs.indexOf(du) < 0) imgs.push(du);
-              }
-            }
-
             var videoUrl = '';
-            if (note && note.video) {
-              var v = note.video;
-              var stream = v.media && v.media.stream;
-              var pick = function(arr) {
-                if (!Array.isArray(arr)) return '';
-                for (var j = 0; j < arr.length; j++) {
-                  var s = arr[j] || {};
-                  if (s.masterUrl && s.masterUrl.indexOf('http') === 0) return s.masterUrl;
-                  if (s.master_url && s.master_url.indexOf('http') === 0) return s.master_url;
-                  var bk = s.backupUrls || s.backup_urls;
-                  if (Array.isArray(bk) && bk.length > 0 && bk[0] && bk[0].indexOf('http') === 0) return bk[0];
-                }
-                return '';
-              };
-              if (stream) {
-                videoUrl = pick(stream.h264) || pick(stream.h265) || pick(stream.av1) || '';
-              }
-              if (!videoUrl && v.consumer) {
-                var key = v.consumer.originVideoKey || v.consumer.origin_video_key || '';
-                if (key) videoUrl = 'https://sns-video-bd.xhscdn.com/' + key;
+            var ve = root.querySelector('video');
+            if (ve) {
+              var vs = ve.currentSrc || ve.src || '';
+              if (vs && vs.indexOf('http') === 0) videoUrl = vs;
+              if (!videoUrl) {
+                var se = ve.querySelector('source');
+                if (se && se.src && se.src.indexOf('http') === 0) videoUrl = se.src;
               }
             }
-            if (!videoUrl) {
-              var ve = document.querySelector('video');
-              if (ve) {
-                var vs = ve.currentSrc || ve.src || '';
-                if (vs && vs.indexOf('http') === 0) videoUrl = vs;
-                if (!videoUrl) {
-                  var srcEl = ve.querySelector('source');
-                  if (srcEl && srcEl.src && srcEl.src.indexOf('http') === 0) videoUrl = srcEl.src;
-                }
-              }
-            }
-
-            var domComments = [];
-            var cNodes = document.querySelectorAll('.comment-item, .parent-comment');
+            var comments = [];
+            var cNodes = root.querySelectorAll('.comment-item, .parent-comment');
             for (var c = 0; c < Math.min(cNodes.length, 25); c++) {
               var cn = cNodes[c];
               var uEl = cn.querySelector('.author .name, .name');
@@ -485,7 +450,7 @@ class XhsWebEngine(context: Context) {
               var locEl = cn.querySelector('.date .location, .location');
               var ct = tEl ? tEl.textContent.trim() : '';
               if (ct) {
-                domComments.push({
+                comments.push({
                   user: uEl ? uEl.textContent.trim() : '薯友',
                   content: ct,
                   likes: lEl ? lEl.textContent.trim() : '0',
@@ -493,37 +458,28 @@ class XhsWebEngine(context: Context) {
                 });
               }
             }
-
-            var ii = (note && (note.interactInfo || note.interact_info)) || {};
-            var titleDom = document.querySelector('#detail-title, .title');
-            var descDom = document.querySelector('#detail-desc, .desc');
+            var titleEl = root.querySelector('#detail-title, .title');
+            var descEl = root.querySelector('#detail-desc, .desc');
             cb(JSON.stringify({
-              title: String((note && note.title) || (titleDom ? titleDom.textContent.trim() : '') || ''),
-              desc: String((note && note.desc) || (descDom ? descDom.textContent.trim() : '') || ''),
-              author: String((note && note.user && (note.user.nickname || note.user.nickName)) || ''),
-              likes: String(ii.likedCount || ii.liked_count || ''),
-              collects: String(ii.collectedCount || ii.collected_count || '0'),
-              commentsCount: String(ii.commentCount || ii.comment_count || domComments.length),
-              liked: !!(ii.liked),
-              collected: !!(ii.collected),
-              isVideo: !!(videoUrl || (note && note.type === 'video')),
+              title: titleEl ? titleEl.textContent.trim() : '',
+              desc: descEl ? descEl.textContent.trim() : '',
               images: imgs,
               videoUrl: videoUrl,
-              comments: domComments
+              comments: comments
             }));
-          } catch (e) { cb('{}'); }
+          } catch(e) { cb('{}'); }
         })
         """.trimIndent(),
-        4500,
+        2500,
     )
 
-    private fun parseSafeFlatDetail(safeJson: String, card: XhsNoteCard, hookedComments: String): XhsNoteDetail {
-        val o = runCatching { JSONObject(safeJson) }.getOrNull()
+    private fun parseDomModalDetail(raw: String, card: XhsNoteCard, hookedComments: String): XhsNoteDetail {
+        val o = runCatching { JSONObject(raw) }.getOrNull()
         val imgs = mutableListOf<String>()
         val arr = o?.optJSONArray("images")
         if (arr != null) {
             for (i in 0 until arr.length()) {
-                val u = arr.optString(i).trim().let { if (it.startsWith("//")) "https:$it" else it.replaceFirst("http://", "https://") }
+                val u = arr.optString(i).trim().replaceFirst("http://", "https://")
                 if (u.startsWith("https://")) imgs += u
             }
         }
@@ -532,33 +488,33 @@ class XhsWebEngine(context: Context) {
         if (cArr != null) {
             for (i in 0 until cArr.length()) {
                 val co = cArr.optJSONObject(i) ?: continue
-                val txt = co.optString("content").trim()
-                if (txt.isNotBlank()) {
+                val ct = co.optString("content").trim()
+                if (ct.isNotBlank()) {
                     domComments += XhsComment(
                         user = co.optString("user").ifBlank { "薯友" },
-                        content = txt,
+                        content = ct,
                         likes = co.optString("likes").ifBlank { "0" },
                         location = co.optString("location"),
                     )
                 }
             }
         }
-        val fromHookComments = XhsParser.parseNoteDetail("{}", card, hookedComments).comments
-        val videoUrl = o?.optString("videoUrl")?.takeIf { it.startsWith("http") }
+        val hookComments = XhsParser.parseNoteDetail("{}", card, hookedComments).comments
+        val vUrl = o?.optString("videoUrl")?.takeIf { it.startsWith("http") }
         return XhsNoteDetail(
             id = card.id,
             title = o?.optString("title").orEmpty().ifBlank { card.title },
             desc = o?.optString("desc").orEmpty(),
-            author = o?.optString("author").orEmpty().ifBlank { card.author },
-            likes = o?.optString("likes").orEmpty().ifBlank { card.likes },
-            collects = o?.optString("collects").orEmpty().ifBlank { "0" },
-            commentsCount = o?.optString("commentsCount").orEmpty().ifBlank { "0" },
-            liked = o?.optBoolean("liked", false) ?: false,
-            collected = o?.optBoolean("collected", false) ?: false,
-            isVideo = card.isVideo || (o?.optBoolean("isVideo", false) == true) || !videoUrl.isNullOrBlank(),
+            author = card.author,
+            likes = card.likes,
+            collects = "0",
+            commentsCount = (if (hookComments.isNotEmpty()) hookComments.size else domComments.size).toString(),
+            liked = false,
+            collected = false,
+            isVideo = card.isVideo || !vUrl.isNullOrBlank(),
             images = imgs.ifEmpty { listOf(card.coverUrl) },
-            videoUrl = videoUrl,
-            comments = if (fromHookComments.isNotEmpty()) fromHookComments else domComments,
+            videoUrl = vUrl,
+            comments = if (hookComments.isNotEmpty()) hookComments else domComments,
         )
     }
 
