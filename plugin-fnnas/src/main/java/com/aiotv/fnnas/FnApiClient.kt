@@ -185,48 +185,77 @@ object FnApiClient {
         return d.joinToString("") { "%02x".format(it) }
     }
 
-    private fun randomNonce(): String = Random.nextInt(100_000, 1_000_000).toString()
+    private fun randomNonce(): String = Random.nextInt(0, 1_000_000).toString().padStart(6, '0')
 
     /**
-     * 飞牛影视官方 Authx 签名算法（与 fntv-electron/request.ts 100% 一致）。
+     * 飞牛影视官方 Authx 签名算法（与宿主 FnOsProvider / fntv-electron 100% 对齐）：
+     * - signPath 必须剥离 `?query`；
+     * - bodyMd5 对实际发送的 UTF-8 字节求 MD5（GET 为空串）。
      */
     private fun genFnAuthx(urlPath: String, bodyJson: String = ""): String {
+        val signPath = urlPath.substringBefore('?')
         val nonce = randomNonce()
         val ts = System.currentTimeMillis()
         val bodyMd5 = md5Hex(bodyJson)
-        val signStr = "${FN_API_KEY}_${urlPath}_${nonce}_${ts}_${bodyMd5}_${FN_API_SECRET}"
+        val signStr = "${FN_API_KEY}_${signPath}_${nonce}_${ts}_${bodyMd5}_${FN_API_SECRET}"
         return "nonce=$nonce&timestamp=$ts&sign=${md5Hex(signStr)}"
     }
 
     @Volatile
     var onTokenRefreshed: ((FnAccountConfig) -> Unit)? = null
 
-    private fun signedHeaders(cfg: FnAccountConfig, urlPath: String, bodyJson: String = ""): Map<String, String> {
-        val map = LinkedHashMap<String, String>()
-        map["User-Agent"] = "Mozilla/5.0 (Linux; Android TV) AioTV-FnNAS/1.1"
-        map["Content-Type"] = "application/json"
-        map["Authx"] = genFnAuthx(urlPath, bodyJson)
-        map["Authorization"] = cfg.token
-        val cookies = buildList {
-            if (cfg.cookie.isNotBlank()) add(cfg.cookie)
-            if (cfg.token.isNotBlank() && !cfg.cookie.contains("Trim-MC-token")) {
-                add("Trim-MC-token=${cfg.token}")
+    private fun buildFnCookie(cfg: FnAccountConfig): String {
+        val parts = LinkedHashMap<String, String>()
+        parts["mode"] = "relay"
+        if (cfg.token.isNotBlank()) parts["Trim-MC-token"] = cfg.token
+        for (seg in cfg.cookie.split(';')) {
+            val s = seg.trim()
+            if (!s.contains('=')) continue
+            val k = s.substringBefore('=').trim()
+            val v = s.substringAfter('=').trim()
+            if (k.isBlank() || v.isBlank()) continue
+            if (k.equals("mode", true) || (k.equals("Trim-MC-token", true) && cfg.token.isNotBlank())) continue
+            parts[k] = v
+        }
+        return parts.entries.joinToString("; ") { "${it.key}=${it.value}" }
+    }
+
+    private fun extractCookieToken(setCookie: String): String {
+        for (seg in setCookie.split(';')) {
+            val s = seg.trim()
+            if (s.startsWith("Trim-MC-token=", ignoreCase = true)) {
+                return s.substringAfter('=').trim()
             }
-        }.joinToString("; ")
+        }
+        return ""
+    }
+
+    private fun signedHeaders(cfg: FnAccountConfig, curBase: String, urlPath: String, bodyJson: String = ""): Map<String, String> {
+        val map = LinkedHashMap<String, String>()
+        map["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        map["Content-Type"] = "application/json"
+        map["Accept"] = "application/json, text/plain, */*"
+        map["authx"] = genFnAuthx(urlPath, bodyJson)
+        if (curBase.isNotBlank()) {
+            map["Referer"] = "$curBase/v"
+            map["Origin"] = curBase
+        }
+        if (cfg.token.isNotBlank()) map["Authorization"] = cfg.token
+        val cookies = buildFnCookie(cfg)
         if (cookies.isNotBlank()) map["Cookie"] = cookies
         return map
     }
 
     fun authHeaders(cfg: FnAccountConfig): Map<String, String> {
         val map = LinkedHashMap<String, String>()
-        map["User-Agent"] = "Mozilla/5.0 (Linux; Android TV) AioTV-FnNAS/1.1"
+        map["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        val base = normalizeBaseUrl(cfg.hostUrl)
+        if (base.isNotBlank()) {
+            map["Referer"] = "$base/v"
+            map["Origin"] = base
+        }
         if (cfg.token.isNotBlank()) map["Authorization"] = cfg.token
-        val cookies = buildList {
-            if (cfg.cookie.isNotBlank()) add(cfg.cookie)
-            if (cfg.token.isNotBlank() && !cfg.cookie.contains("Trim-MC-token")) {
-                add("Trim-MC-token=${cfg.token}")
-            }
-        }.joinToString("; ")
+        val cookies = buildFnCookie(cfg)
         if (cookies.isNotBlank()) map["Cookie"] = cookies
         return map
     }
@@ -281,7 +310,9 @@ object FnApiClient {
             val res = runCatching {
                 val (j, setCookie, finalBase) = fnPostRaw(cfg.copy(hostUrl = candBase, token = ""), "/v/api/v1/login", payload)
                 val data = j.optJSONObject("data") ?: j
-                val t = data.optString("token").ifBlank { data.optString("access_token") }
+                val t = data.optString("token")
+                    .ifBlank { data.optString("access_token") }
+                    .ifBlank { extractCookieToken(setCookie) }
                 if (t.isNotBlank()) {
                     val updated = cfg.copy(
                         hostUrl = finalBase,
@@ -302,7 +333,7 @@ object FnApiClient {
         var curPath = path
         for (hop in 0..maxRedirect) {
             val rb = Request.Builder().url("$curBase$curPath").get()
-            signedHeaders(cfg, curPath, "").forEach { (k, v) -> rb.header(k, v) }
+            signedHeaders(cfg, curBase, curPath, "").forEach { (k, v) -> rb.header(k, v) }
             client.newCall(rb.build()).execute().use { resp ->
                 if (resp.code in setOf(301, 302, 307, 308)) {
                     val loc = resp.header("Location").orEmpty()
@@ -333,11 +364,9 @@ object FnApiClient {
         var curBase = normalizeBaseUrl(cfg.hostUrl)
         var curPath = path
         for (hop in 0..maxRedirect) {
-            val copy = JSONObject(payloadObj.toString())
-            copy.put("nonce", randomNonce())
-            val bodyStr = copy.toString()
+            val bodyStr = payloadObj.toString()
             val rb = Request.Builder().url("$curBase$curPath").post(bodyStr.toRequestBody(jsonMediaType))
-            signedHeaders(cfg, curPath, bodyStr).forEach { (k, v) -> rb.header(k, v) }
+            signedHeaders(cfg, curBase, curPath, bodyStr).forEach { (k, v) -> rb.header(k, v) }
             client.newCall(rb.build()).execute().use { resp ->
                 if (resp.code in setOf(301, 302, 307, 308)) {
                     val loc = resp.header("Location").orEmpty()
@@ -430,7 +459,9 @@ object FnApiClient {
                     val (j, setCookie, resolvedBase) = fnPostRaw(cfg.copy(hostUrl = cand, token = ""), "/v/api/v1/login", payload)
                     if (setCookie.isNotBlank()) cookie = setCookie
                     val data = j.optJSONObject("data") ?: j
-                    val t = data.optString("token").ifBlank { data.optString("access_token") }
+                    val t = data.optString("token")
+                        .ifBlank { data.optString("access_token") }
+                        .ifBlank { extractCookieToken(setCookie) }
                     if (t.isNotBlank()) {
                         token = t
                         finalBase = resolvedBase
@@ -518,7 +549,7 @@ object FnApiClient {
     suspend fun fetchMediaLibs(cfg: FnAccountConfig): Result<List<FnMediaLib>> = withContext(Dispatchers.IO) {
         runCatching {
             val out = mutableListOf(FnMediaLib("", "全部影视", "ALL"))
-            val paths = listOf("/v/api/v1/mdb/list", "/v/api/v1/media/db/list")
+            val paths = listOf("/v/api/v1/mediadb/list", "/v/api/v1/mdb/list", "/v/api/v1/media/db/list")
             for (p in paths) {
                 val ok = runCatching {
                     val j = fnGet(cfg, p)

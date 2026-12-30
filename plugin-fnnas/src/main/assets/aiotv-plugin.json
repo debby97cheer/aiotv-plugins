@@ -2,8 +2,8 @@
   "id": "com.aiotv.fnnas",
   "tabLabel": "飞牛",
   "entryClass": "com.aiotv.fnnas.FnNasPlugin",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "author": "Community",
-  "description": "飞牛 fnOS 私有云大屏客户端：Authx签名直连影视/相册/缩略图文件、官方扫码与手机配网、全屏画廊切图轮播、蓝白/蓝黑透明沉浸双主题",
+  "description": "飞牛 fnOS 私有云大屏客户端：修复局域网设备焦点上下抖动与飞牛影视Auth Failed鉴权签名(对齐mode=relay/Referer/mediadb)、记住多账号秒登与双主题沉浸",
   "minApiVersion": 1
 }

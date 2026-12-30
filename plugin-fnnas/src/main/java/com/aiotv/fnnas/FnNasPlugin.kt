@@ -1014,7 +1014,12 @@ class FnNasPlugin : AioFeaturePlugin {
     private fun buildConnectView(ctx: Context): View {
         val compact = hostRef?.isCompactUi == true
         val navUpId = activeNavButtonId()
-        val scroll = ScrollView(ctx).apply { attachImmersiveScroll(this, ctx) }
+        // 设备连接页不绑定滚动藏顶栏，彻底消除焦点落到底部「局域网飞牛设备」卡片时顶栏 72dp 安全区反复伸缩导致的画面上下抖动
+        val scroll = ScrollView(ctx).apply {
+            isFillViewport = true
+            isSmoothScrollingEnabled = true
+        }
+        setHostTopBarHidden(false)
         val wrapper = LinearLayout(ctx).apply {
             orientation = if (compact) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             layoutParams = ViewGroup.LayoutParams(
@@ -1448,13 +1453,28 @@ class FnNasPlugin : AioFeaturePlugin {
     private fun activeNavButtonId(): Int = tabButtons[currentSection]?.id ?: View.NO_ID
 
     private fun attachImmersiveScroll(scroll: ScrollView, ctx: Context) {
-        val hideThreshold = FnTheme.dp(ctx, 28)
+        val hideThreshold = FnTheme.dp(ctx, 48)
         val showThreshold = FnTheme.dp(ctx, 8)
+        // 内容总高度必须明显超出视口（至少 160dp > 顶栏安全区 72dp 的 2 倍），否则隐藏顶栏会导致 ScrollView 回弹到 0 形成死循环上下抖动
+        val minOverflowForHide = FnTheme.dp(ctx, 160)
         scroll.viewTreeObserver.addOnScrollChangedListener {
+            val now = System.currentTimeMillis()
+            if (now < suppressHideUntilMs) return@addOnScrollChangedListener
+            val child = scroll.getChildAt(0) ?: return@addOnScrollChangedListener
+            val overflow = child.height - scroll.height
+            if (overflow < minOverflowForHide) {
+                if (topBarHiddenState) {
+                    suppressHideUntilMs = now + 500L
+                    setHostTopBarHidden(false)
+                }
+                return@addOnScrollChangedListener
+            }
             val sy = scroll.scrollY
-            if (sy >= hideThreshold && System.currentTimeMillis() >= suppressHideUntilMs) {
+            if (sy >= hideThreshold && !topBarHiddenState) {
+                suppressHideUntilMs = now + 500L
                 setHostTopBarHidden(true)
-            } else if (sy <= showThreshold) {
+            } else if (sy <= showThreshold && topBarHiddenState) {
+                suppressHideUntilMs = now + 500L
                 setHostTopBarHidden(false)
             }
         }
