@@ -2,7 +2,7 @@
   "id": "com.aiotv.boxmanager",
   "tabLabel": "管家",
   "entryClass": "com.aiotv.boxmanager.BoxManagerPlugin",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "author": "Community",
   "description": "透明沉浸大屏管家：局域网快传、11类全能导源、3列硬件仪表盘与清理、多列应用管理及双栏 Root 文件管理器",
   "minApiVersion": 1

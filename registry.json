@@ -1,7 +1,7 @@
 {
     "schemaVersion":  1,
     "repository":  "https://github.com/debby97cheer/aiotv-plugins",
-    "updatedAt":  "2026-12-30T09:08:00+08:00",
+    "updatedAt":  "2026-12-30T09:08:38+08:00",
     "plugins":  [
                     {
                         "id":  "official.store",
@@ -200,20 +200,6 @@
                         "minApiVersion":  1
                     },
                     {
-                        "id":  "com.aiotv.boxmanager",
-                        "name":  "盒子管家与万能导源",
-                        "tabLabel":  "管家",
-                        "category":  "工具",
-                        "version":  "1.2.2",
-                        "author":  "Community",
-                        "description":  "透明沉浸大屏管家：多仓兼容与幂等防重万能导源、局域网快传、3列硬件仪表盘与清理、多列应用管理及双栏 Root 文件管理器",
-                        "apkFile":  "aiotv-plugin-boxmanager-v1.2.2.apk",
-                        "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-boxmanager-v1.2.2.apk",
-                        "sizeBytes":  790202,
-                        "sha256":  "24f10288c8c16b5205c9571b526a91b608912df887c551184c7276fee4074753",
-                        "minApiVersion":  1
-                    },
-                    {
                         "id":  "com.aiotv.fnnas",
                         "name":  "飞牛 NAS (fnOS)",
                         "tabLabel":  "飞牛",
@@ -239,6 +225,20 @@
                         "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-xhs-v1.1.1.apk",
                         "sizeBytes":  698584,
                         "sha256":  "5f56590bfb7f39b33df3533770ff935478880cf64fa28234ddb77efc011f4ffe",
+                        "minApiVersion":  1
+                    },
+                    {
+                        "id":  "com.aiotv.boxmanager",
+                        "name":  "盒子管家与万能导源",
+                        "tabLabel":  "管家",
+                        "category":  "工具",
+                        "version":  "1.2.3",
+                        "author":  "Community",
+                        "description":  "透明沉浸大屏管家：多仓兼容与幂等防重万能导源、局域网快传、3列硬件仪表盘与清理、多列应用管理及双栏 Root 文件管理器",
+                        "apkFile":  "aiotv-plugin-boxmanager-v1.2.3.apk",
+                        "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-boxmanager-v1.2.3.apk",
+                        "sizeBytes":  790728,
+                        "sha256":  "c7a556c9e82ab062e2fc84b36be99f913cc8697fc3a61d1d52a882d573608740",
                         "minApiVersion":  1
                     }
                 ]

@@ -42,7 +42,7 @@ class BoxManagerPlugin : AioFeaturePlugin {
 
     override val id: String = "com.aiotv.boxmanager"
     override val tabLabel: String = "管家"
-    override val version: String = "1.2.2"
+    override val version: String = "1.2.3"
     override val author: String = "Community"
     override val description: String =
         "透明沉浸大屏管家：局域网快传、11类全能导源、3列硬件仪表盘与清理、多列应用管理及双栏 Root 文件管理器"
@@ -63,8 +63,10 @@ class BoxManagerPlugin : AioFeaturePlugin {
     private var hostRef: AioHostContext? = null
 
     private var rootFrame: FrameLayout? = null
+    private var mainColRef: LinearLayout? = null
     private var contentContainer: FrameLayout? = null
     private var overlayContainer: FrameLayout? = null
+    private var lastFocusedBeforeOverlay: View? = null
     private val tabButtons = HashMap<Section, TextView>()
     private var currentSection: Section = Section.IMPORT
 
@@ -143,6 +145,7 @@ class BoxManagerPlugin : AioFeaturePlugin {
                 FrameLayout.LayoutParams.MATCH_PARENT,
             )
         }
+        mainColRef = mainCol
 
         // 顶部子导航栏（聚焦到此行时自动恢复显示宿主顶栏）
         val navRow = LinearLayout(context).apply {
@@ -221,8 +224,7 @@ class BoxManagerPlugin : AioFeaturePlugin {
     override fun onBackPressed(): Boolean {
         val ov = overlayContainer
         if (ov != null && ov.visibility == View.VISIBLE) {
-            ov.removeAllViews()
-            ov.visibility = View.GONE
+            closeOverlay()
             return true
         }
         setHostTopBarHidden(false)
@@ -242,8 +244,10 @@ class BoxManagerPlugin : AioFeaturePlugin {
         cleanHintView = null
         fileManager = null
         rootFrame = null
+        mainColRef = null
         contentContainer = null
         overlayContainer = null
+        lastFocusedBeforeOverlay = null
         tabButtons.clear()
     }
 
@@ -298,6 +302,8 @@ class BoxManagerPlugin : AioFeaturePlugin {
             showOverlay = { title, builder -> showOverlayDialog(ctx, title, builder) },
             showFullscreenView = { v ->
                 val ov = overlayContainer ?: return@DualPaneFileManager
+                if (ov.visibility != View.VISIBLE) lastFocusedBeforeOverlay = rootFrame?.findFocus()
+                mainColRef?.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
                 ov.removeAllViews()
                 ov.addView(v)
                 ov.visibility = View.VISIBLE
@@ -987,6 +993,11 @@ class BoxManagerPlugin : AioFeaturePlugin {
 
     private fun showOverlayDialog(ctx: Context, title: String, contentBuilder: (LinearLayout) -> Unit) {
         val ov = overlayContainer ?: return
+        if (ov.visibility != View.VISIBLE) {
+            lastFocusedBeforeOverlay = rootFrame?.findFocus()
+        }
+        // 彻底阻断底层主页面接收焦点，防止弹窗内按方向键穿透到底层卡片
+        mainColRef?.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         ov.removeAllViews()
         val card = UiKit.makeCard(ctx, 18).apply {
             background = UiKit.roundedBg(0xEE111927.toInt(), 16, ctx, UiKit.ACCENT, 1)
@@ -1010,11 +1021,28 @@ class BoxManagerPlugin : AioFeaturePlugin {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = UiKit.dp(ctx, 6) }
         })
+
+        // 为弹窗内所有可聚焦控件显式串联上下焦点链并锁定左右，绝不跳过或逃逸
+        val focusables = mutableListOf<View>()
+        for (i in 0 until inner.childCount) {
+            val child = inner.getChildAt(i)
+            if (child.isFocusable) {
+                if (child.id == View.NO_ID) child.id = View.generateViewId()
+                focusables += child
+            }
+        }
+        focusables.forEachIndexed { idx, v ->
+            v.nextFocusLeftId = v.id
+            v.nextFocusRightId = v.id
+            v.nextFocusUpId = if (idx > 0) focusables[idx - 1].id else v.id
+            v.nextFocusDownId = if (idx < focusables.lastIndex) focusables[idx + 1].id else v.id
+        }
+
         scroll.addView(inner)
         card.addView(scroll)
         ov.addView(card)
         ov.visibility = View.VISIBLE
-        inner.getChildAt(0)?.requestFocus()
+        focusables.firstOrNull()?.post { focusables.firstOrNull()?.requestFocus() }
     }
 
     private fun closeOverlay() {
@@ -1022,6 +1050,10 @@ class BoxManagerPlugin : AioFeaturePlugin {
             removeAllViews()
             visibility = View.GONE
         }
+        mainColRef?.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        val prev = lastFocusedBeforeOverlay
+        lastFocusedBeforeOverlay = null
+        prev?.post { prev.requestFocus() }
     }
 
     private fun activeNavButtonId(): Int = tabButtons[currentSection]?.id ?: View.NO_ID
