@@ -1,0 +1,9 @@
+{
+  "id": "com.aiotv.kids",
+  "tabLabel": "少儿",
+  "entryClass": "com.aiotv.kids.KidsPlugin",
+  "version": "1.0.0",
+  "author": "Community",
+  "description": "客厅少儿乐园：分龄儿歌动画与动画电影直连、4款遥控器益智小游戏、轻快八音盒BGM与互动音效、动画过渡及家长时长锁护眼模式",
+  "minApiVersion": 1
+}

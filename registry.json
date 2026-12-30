@@ -1,7 +1,7 @@
 {
     "schemaVersion":  1,
     "repository":  "https://github.com/debby97cheer/aiotv-plugins",
-    "updatedAt":  "2026-12-30T10:43:19+08:00",
+    "updatedAt":  "2026-12-30T13:15:17+08:00",
     "plugins":  [
                     {
                         "id":  "official.store",
@@ -253,6 +253,20 @@
                         "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-asr-v1.0.0.apk",
                         "sizeBytes":  19245729,
                         "sha256":  "45441736c2907da6b16314b57724cc9d919d2076e55810c7f543bf6ab0106897",
+                        "minApiVersion":  1
+                    },
+                    {
+                        "id":  "com.aiotv.kids",
+                        "name":  "少儿乐园",
+                        "tabLabel":  "少儿",
+                        "category":  "影音",
+                        "version":  "1.0.0",
+                        "author":  "Community",
+                        "description":  "客厅少儿乐园：分龄儿歌动画与动画电影直连、4款遥控器益智小游戏、轻快八音盒BGM与互动音效、动画过渡及家长时长锁护眼模式",
+                        "apkFile":  "aiotv-plugin-kids-v1.0.0.apk",
+                        "downloadUrl":  "https://github.com/debby97cheer/aiotv-plugins/releases/download/v1.0.0/aiotv-plugin-kids-v1.0.0.apk",
+                        "sizeBytes":  699090,
+                        "sha256":  "35106a67e60187c26ba0dc8bf87a2054e7b6828c186a6f91e87787a035e73973",
                         "minApiVersion":  1
                     }
                 ]
