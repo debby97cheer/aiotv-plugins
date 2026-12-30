@@ -2,8 +2,8 @@
   "id": "com.aiotv.boxmanager",
   "tabLabel": "管家",
   "entryClass": "com.aiotv.boxmanager.BoxManagerPlugin",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "author": "Community",
-  "description": "透明沉浸大屏管家：修复7类扩展仓(Aniyomi/Mihon/CloudStream/Zangetsu)精准识别与批量秒导不卡死、局域网快传、3列硬件仪表盘与清理、双栏 Root 文件管理器",
+  "description": "透明沉浸大屏管家：修复TXT纯URL清单误入书架问题、7类扩展仓精准识别与批量秒导、局域网快传、3列硬件仪表盘与清理、双栏 Root 文件管理器",
   "minApiVersion": 1
 }

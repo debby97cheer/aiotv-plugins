@@ -450,10 +450,19 @@ object SourceAutoImporter {
                     if (n > 0) String(buf, 0, n) else ""
                 }
             }.getOrDefault("")
+            val nonBlankLines = head.lines().map { it.trim() }.filter { it.isNotBlank() && !it.startsWith("#") }
+            val urlLineCount = nonBlankLines.count { it.startsWith("http://", true) || it.startsWith("https://", true) }
             if (head.trimStart().startsWith("#EXTM3U", true) || head.contains(",#genre#") ||
                 head.lines().take(20).count { it.contains(",http") } >= 3
             ) {
                 routeLiveFile(context, file, displayName, out)
+            } else if (nonBlankLines.isNotEmpty() && urlLineCount * 2 >= nonBlankLines.size) {
+                val allUrls = runCatching { file.readLines(Charsets.UTF_8) }.getOrDefault(emptyList())
+                    .map { it.trim() }
+                    .filter { it.startsWith("http://", true) || it.startsWith("https://", true) }
+                for (u in allUrls) {
+                    routeUrl(context, u, out)
+                }
             } else {
                 val res = HostReflectBridge.importLocalBook(context, baseName.substringBeforeLast('.'), file)
                 out += ImportItemResult(displayName, SourceCategory.READER, res.isSuccess, res.getOrElse { it.message ?: "失败" })
