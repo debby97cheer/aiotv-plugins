@@ -11,7 +11,7 @@ import com.aiotvlauncher.plugin.sdk.AioHostContext
 class HongguoFeaturePlugin : AioFeaturePlugin {
     override val id: String = "official.hongguo"
     override val tabLabel: String = "红果"
-    override val version: String = "1.0.2"
+    override val version: String = "1.0.4"
     override val author: String = "AioTV Official"
     override val description: String = "红果短剧榜单、多维筛选与全集连播"
 

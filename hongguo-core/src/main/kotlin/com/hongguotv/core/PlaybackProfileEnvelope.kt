@@ -5,7 +5,6 @@ import java.security.KeyFactory
 import java.security.PublicKey
 import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
-import java.util.Base64
 import org.json.JSONObject
 
 /**
@@ -36,7 +35,7 @@ object PlaybackProfileEnvelope {
         val signatureText = root.optString("signature", "")
         require(payloadText.isNotEmpty() && signatureText.isNotEmpty()) { "协议档案信封缺 payload 或 signature" }
         val payload = try {
-            Base64.getDecoder().decode(payloadText)
+            decode64(payloadText)
         } catch (e: Exception) {
             throw IllegalArgumentException("协议档案 payload 不是合法的 base64")
         }
@@ -51,11 +50,11 @@ object PlaybackProfileEnvelope {
         val verifier = Signature.getInstance("SHA256withECDSA")
         verifier.initVerify(publicKey())
         verifier.update(payload)
-        verifier.verify(Base64.getDecoder().decode(signatureText))
+        verifier.verify(decode64(signatureText))
     } catch (_: Exception) {
         false
     }
 
     private fun publicKey(): PublicKey =
-        KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(PUBLIC_KEY)))
+        KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(decode64(PUBLIC_KEY)))
 }

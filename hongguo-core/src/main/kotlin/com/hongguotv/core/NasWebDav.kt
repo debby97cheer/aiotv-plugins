@@ -7,7 +7,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.w3c.dom.Element
 import java.net.URLDecoder
 import java.net.URLEncoder
-import java.util.Base64
 import java.util.concurrent.TimeUnit
 import javax.xml.parsers.DocumentBuilderFactory
 
@@ -43,7 +42,7 @@ class NasWebDav(
     }
 
     private val authHeader: String =
-        "Basic " + Base64.getEncoder().encodeToString("$user:$pass".toByteArray(Charsets.UTF_8))
+        "Basic " + "$user:$pass".toByteArray(Charsets.UTF_8).base64()
 
     /** 连通性测试：对根目录发 Depth:0 的 PROPFIND。 */
     fun testConnection() {

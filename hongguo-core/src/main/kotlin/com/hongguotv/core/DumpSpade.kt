@@ -107,7 +107,7 @@ fun mainDump(args: Array<String>) {
                     }.getOrElse { "ERR:${it.message?.take(40)}" }
                     val plainUrl = runCatching {
                         val seedBytes = runCatching {
-                            java.util.Base64.getDecoder().decode(seed.replace('-', '+').replace('_', '/'))
+                            decode64(seed)
                         }.getOrElse { ByteArray(0) }
                         MediaCrypto.decryptUrl(url, seedBytes)
                     }.getOrElse { "ERR:${it.message?.take(40)}" }

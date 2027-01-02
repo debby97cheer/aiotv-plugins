@@ -1,7 +1,6 @@
 // Derived from drpys 22261ad; GPL-3.0. See kotlin-tv/NOTICE.md.
 package com.hongguotv.core
 
-import java.util.Base64
 import kotlin.random.Random
 
 /** 公开可见性只为本机的 `:app-phone` 实验模块（`regenerate()`）；该模块不入库，正式包不受影响。 */
@@ -21,7 +20,7 @@ object VendorConstants {
     var versionName: String = "7.4.3.32"
     fun regenerate() { installIid = randomInstallId(); installDeviceId = randomInstallId(); processNonce = randomNonce(); processStarted = System.currentTimeMillis() }
     private fun randomInstallId(): String = buildString(16) { append('1'); repeat(15) { append(Random.nextInt(10)) } }
-    private fun randomNonce(): String = Base64.getUrlEncoder().withoutPadding().encodeToString(Random.nextBytes(18))
+    private fun randomNonce(): String = Random.nextBytes(18).base64UrlNoPad()
     /**
      * 设备画像：注册与播放必须完全一致（openhongguo v0.4.0 抓包口径，2026-11-18）。
      *
