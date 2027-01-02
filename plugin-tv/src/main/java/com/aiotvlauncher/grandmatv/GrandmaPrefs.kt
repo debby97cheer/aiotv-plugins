@@ -16,6 +16,7 @@ object GrandmaPrefs {
     private const val K_DEF = "definition"
     private const val K_FILTER = "group_filter"
     private const val K_BOOT = "boot_auto_start"
+    private const val K_VOICE_MODE = "voice_announce_mode"
     private const val K_GUID = "ysp_guid"
     private const val K_ESTID = "ysp_estid"
     private const val K_CACHED_CHANNELS = "cached_channels_v1"
@@ -89,6 +90,32 @@ object GrandmaPrefs {
             .putBoolean(K_BOOT, enabled)
             .apply()
     }
+
+    /** 语音播报模式：0=全开（换台+整点报时+卡顿提醒，默认），1=仅换台与卡顿提醒，2=关闭语音。 */
+    fun getVoiceMode(ctx: Context): Int =
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getInt(K_VOICE_MODE, 0).coerceIn(0, 2)
+
+    fun setVoiceMode(ctx: Context, mode: Int) {
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
+            .putInt(K_VOICE_MODE, mode.coerceIn(0, 2))
+            .apply()
+    }
+
+    fun cycleVoiceMode(ctx: Context): Int {
+        val next = (getVoiceMode(ctx) + 1) % 3
+        setVoiceMode(ctx, next)
+        return next
+    }
+
+    fun voiceModeLabel(mode: Int): String = when (mode) {
+        0 -> "语音：全开"
+        1 -> "语音：不报时"
+        else -> "语音：关"
+    }
+
+    fun isVoiceEnabled(ctx: Context): Boolean = getVoiceMode(ctx) != 2
+
+    fun isHourlyChimeEnabled(ctx: Context): Boolean = getVoiceMode(ctx) == 0
 
     fun loadIdentity(ctx: Context): Pair<String?, String?> {
         val p = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)

@@ -43,6 +43,7 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.aiotvlauncher.grandmatv.GrandmaPrefs
+import com.aiotvlauncher.grandmatv.GrandmaVoiceAnnouncer
 import com.aiotvlauncher.grandmatv.TlsCompat
 import com.aiotvlauncher.grandmatv.ysp.MiguLiveClient
 import com.aiotvlauncher.grandmatv.ysp.YangshipinLiveProxy
@@ -76,10 +77,10 @@ class GrandmaTvFeaturePlugin : AioFeaturePlugin {
 
     override val id: String = "official.tv"
     override val tabLabel: String = "电视"
-    override val version: String = "1.0.3"
+    override val version: String = "1.0.4"
     override val author: String = "AioTV Official"
     override val description: String =
-        "极简大字央视/卫视直播（GrandmaTV 插件版）：进页自动隐藏导航栏全屏秒播、咪咕多路兜底防缓冲、上下键换台与退出恢复顶栏"
+        "极简大字央视/卫视直播（GrandmaTV 插件版）：新增换台语音播报、7-22点准点报时与网络卡顿语音提醒（双引擎TTS适配无语音包盒子）"
 
     private var activeRoot: TvComposeViewHost? = null
 
@@ -167,7 +168,9 @@ private class TvComposeViewHost(
     private val btnSetCurrentStartup: TextView
     private val btnQuality: TextView
     private val btnFilter: TextView
+    private val btnVoice: TextView
     private val lvChannels: ListView
+    private val voiceAnnouncer = GrandmaVoiceAnnouncer(appCtx)
 
     private var player: ExoPlayer? = null
     private val channelAdapter = ChannelListAdapter()
@@ -208,10 +211,12 @@ private class TvComposeViewHost(
         val ch = currentChannel ?: return@Runnable
         if (player?.playbackState == Player.STATE_BUFFERING && player?.playWhenReady == true) {
             showCenterHint(title = ch.name, sub = "网络稍慢，正在恢复画面…", autoHideMs = 0L)
+            voiceAnnouncer.announceNetworkProblem(suggestSwitch = false)
         }
     }
     private val bufferingWatchdogRunnable = Runnable {
         if (player?.playbackState == Player.STATE_BUFFERING && player?.playWhenReady == true && currentChannel != null) {
+            voiceAnnouncer.announceNetworkProblem(suggestSwitch = true)
             scheduleAutoReconnect("网络波动较久，正在重新连接…")
         }
     }
@@ -222,6 +227,7 @@ private class TvComposeViewHost(
         override fun run() {
             if (released) return
             tvClockPill.text = clockFmt.format(Date())
+            voiceAnnouncer.checkHourlyChime()
             uiHandler.postDelayed(this, 1_000L)
         }
     }
@@ -404,6 +410,7 @@ private class TvComposeViewHost(
         val idBtnStartup = View.generateViewId()
         val idBtnQuality = View.generateViewId()
         val idBtnFilter = View.generateViewId()
+        val idBtnVoice = View.generateViewId()
         val idList = View.generateViewId()
 
         btnShowNav = makeActionButton("导航栏") {
@@ -460,16 +467,37 @@ private class TvComposeViewHost(
             nextFocusUpId = idBtnClose
             nextFocusDownId = idList
             nextFocusLeftId = idBtnQuality
-            nextFocusRightId = idBtnFilter
+            nextFocusRightId = idBtnVoice
         }
-        actionRow.addView(btnSetCurrentStartup, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.3f))
+        btnVoice = makeActionButton(GrandmaPrefs.voiceModeLabel(GrandmaPrefs.getVoiceMode(appCtx))) {
+            val next = GrandmaPrefs.cycleVoiceMode(appCtx)
+            btnVoice.text = GrandmaPrefs.voiceModeLabel(next)
+            val tip = when (next) {
+                0 -> "已开启换台播报、准点报时与网络提醒"
+                1 -> "已开启换台播报与网络提醒，关闭准点报时"
+                else -> "已关闭全部语音播报"
+            }
+            showCenterHint(GrandmaPrefs.voiceModeLabel(next), tip, autoHideMs = 2_000L)
+            if (next != 2) voiceAnnouncer.speak(tip, interrupt = true)
+        }.apply {
+            id = idBtnVoice
+            nextFocusUpId = idBtnClose
+            nextFocusDownId = idList
+            nextFocusLeftId = idBtnFilter
+            nextFocusRightId = idBtnVoice
+        }
+        actionRow.addView(btnSetCurrentStartup, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.15f))
         actionRow.addView(
             btnQuality,
-            LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 0.9f).apply { marginStart = dp(8) }
+            LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 0.85f).apply { marginStart = dp(6) }
         )
         actionRow.addView(
             btnFilter,
-            LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 0.9f).apply { marginStart = dp(8) }
+            LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 0.85f).apply { marginStart = dp(6) }
+        )
+        actionRow.addView(
+            btnVoice,
+            LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.05f).apply { marginStart = dp(6) }
         )
         drawerPanel.addView(actionRow)
 
@@ -761,6 +789,9 @@ private class TvComposeViewHost(
 
         playJob = mainScope.launch {
             if (debounceMs > 0L) delay(debounceMs)
+            if (userInitiated && !released && currentChannel?.pid == ch.pid) {
+                voiceAnnouncer.announceChannelSwitch(ch.name)
+            }
             val res = withContext(Dispatchers.IO) {
                 runCatching {
                     YangshipinLiveProxy.openChannel(ch.pid, ch.streamId, targetDef, bypassCache = bypassCache)
@@ -853,6 +884,7 @@ private class TvComposeViewHost(
         retryJob?.cancel()
         consecutiveErrors++
         showCenterHint(ch.name, reason, autoHideMs = 0L)
+        voiceAnnouncer.announceNetworkProblem(suggestSwitch = consecutiveErrors >= 2)
         retryJob = mainScope.launch {
             val waitMs = if (consecutiveErrors <= 2) 2_200L else 4_500L
             delay(waitMs)
@@ -1251,6 +1283,7 @@ private class TvComposeViewHost(
         released = true
         uiHandler.removeCallbacksAndMessages(null)
         mainScope.cancel()
+        runCatching { voiceAnnouncer.release() }
         if (screenReceiverRegistered) {
             runCatching { appCtx.unregisterReceiver(screenReceiver) }
             screenReceiverRegistered = false
