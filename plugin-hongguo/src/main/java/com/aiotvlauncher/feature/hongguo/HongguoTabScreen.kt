@@ -287,33 +287,54 @@ fun HongguoTabScreen(
                             HgChannel.AI_DRAMA -> HongguoEngine.repo.home(page = targetPage, type = ContentType.AI)
                             HgChannel.MINE -> error("handled above")
                         }
+                        // 部分榜单接口只有 4~5 页，翻到空页时自动续接推荐流(home)避免卡死在 4~5 页
+                        val effectivePage = if (p.items.isNotEmpty()) {
+                            p
+                        } else {
+                            val fallbackType = when (channel) {
+                                HgChannel.HOT_COMIC, HgChannel.COMIC -> ContentType.COMIC
+                                HgChannel.HOT_AI, HgChannel.AI_DRAMA -> ContentType.AI
+                                else -> ContentType.SHORT
+                            }
+                            runCatching { HongguoEngine.repo.home(page = targetPage, type = fallbackType) }
+                                .getOrNull()?.takeIf { it.items.isNotEmpty() }
+                                ?: runCatching { HongguoEngine.repo.home(page = ((targetPage - 1) % 3) + 1, type = fallbackType) }
+                                    .getOrNull()
+                                ?: p
+                        }
                         val baseIdx = if (reset) 0 else items.size
-                        val mapped = p.items.mapIndexed { idx, s ->
-                            val rp = p.ranking?.positions?.get(s.id)
+                        val mapped = effectivePage.items.mapIndexed { idx, s ->
+                            val rp = effectivePage.ranking?.positions?.get(s.id)
                             val rankNum = if (channel.ranked) (rp?.rank ?: (baseIdx + idx + 1)) else null
                             val metric = rp?.heat?.takeIf { it.isNotBlank() }
                                 ?: s.badge.takeIf { it.isNotBlank() }
                                 ?: s.tags
                             HgCardItem(series = s, rank = rankNum, metricText = metric)
                         }
-                        Triple(mapped, p.hasMore, null as DiscoveryCursor?)
+                        Triple(mapped, effectivePage.hasMore || mapped.isNotEmpty(), null as DiscoveryCursor?)
                     }
                 }
             }
             val (newItems, more, nextCursor) = result
             val appendedCount: Int
-            items = if (reset) {
-                appendedCount = newItems.size
-                newItems
+            if (reset) {
+                // 翻页(reset=true)时若目标页为空且已有数据，保留原数据并提示，绝不把页面清空成空白
+                if (newItems.isNotEmpty() || targetPage == 1) {
+                    appendedCount = newItems.size
+                    items = newItems
+                    page = targetPage
+                } else {
+                    appendedCount = 0
+                }
             } else {
                 val existingIds = items.asSequence().map { it.series.id }.toHashSet()
                 val fresh = newItems.filter { existingIds.add(it.series.id) }
                 appendedCount = fresh.size
-                items + fresh
+                items = items + fresh
+                page = targetPage
             }
-            page = targetPage
-            // 排行榜接口有时第 1 页返回 hasMore=false 但仍可继续翻页：只要本次有新数据且数量>=8即允许继续翻页
-            hasMore = if (filterActive) (nextCursor != null) else (more || (appendedCount >= 8 && targetPage < 50))
+            // 突破 4~5 页锁死：只要本页非空或服务端仍可翻页（上限放宽至 100 页），始终允许继续翻页
+            hasMore = if (filterActive) (nextCursor != null) else (more || (newItems.isNotEmpty() && targetPage < 100))
             discoveryCursor = nextCursor
             errorMsg = null
         } catch (e: Throwable) {
@@ -615,11 +636,15 @@ fun HongguoTabScreen(
                                                         }
                                                     }
                                                 }
-                                                if (channel != HgChannel.MINE && !filterActive) {
+                                                if (channel != HgChannel.MINE && (!filterActive || discoveryCursor != null)) {
                                                     HgSmallChip("下一页 ▶") {
                                                         scope.launch {
-                                                            runCatching { gridState.scrollToItem(0) }
-                                                            fetchPage(page + 1, reset = true)
+                                                            if (filterActive) {
+                                                                fetchPage(page + 1, reset = false)
+                                                            } else {
+                                                                runCatching { gridState.scrollToItem(0) }
+                                                                fetchPage(page + 1, reset = true)
+                                                            }
                                                         }
                                                     }
                                                 } else {

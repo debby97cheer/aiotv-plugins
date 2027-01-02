@@ -1536,12 +1536,47 @@ private fun BiliSailDetailPane(
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    BiliStat("UP: ${video.up ?: "哔哩哔哩"}")
-                    Spacer(Modifier.width(8.dp))
+                var upSpaceOpen by remember(video.bvid) { mutableStateOf(false) }
+                val pubDateText = remember(detail?.video?.pubDate, video.pubDate) {
+                    formatPubDate((detail?.video?.pubDate ?: 0L).takeIf { it > 0L } ?: video.pubDate)
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FocusableTile(
+                        corner = 8.dp,
+                        focusedScale = 1.04f,
+                        baseColor = BiliColors.PinkSoft,
+                        focusedColor = BiliColors.Pink,
+                        borderColor = BiliColors.Pink.copy(alpha = 0.45f),
+                        focusedBorderColor = Color.White,
+                        onClick = { upSpaceOpen = true },
+                    ) {
+                        Text(
+                            "UP: ${video.up ?: "哔哩哔哩"} · 主页 ›",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
                     BiliStat("▶\uFE0E ${formatCount(video.views)}")
-                    Spacer(Modifier.width(8.dp))
                     BiliStat("弹 ${formatCount(video.danmaku)}")
+                    if (pubDateText.isNotBlank()) {
+                        BiliStat("投稿 $pubDateText")
+                    }
+                }
+                if (upSpaceOpen) {
+                    BiliUpSpaceDialog(
+                        bvid = video.bvid,
+                        fallbackUpName = video.up ?: "UP主",
+                        onDismiss = { upSpaceOpen = false },
+                        onOpenVideo = { picked ->
+                            upSpaceOpen = false
+                            onOpenRelated(picked)
+                        },
+                    )
                 }
                 Spacer(Modifier.height(10.dp))
                 val resolvedAid = detail?.video?.aid ?: video.aid

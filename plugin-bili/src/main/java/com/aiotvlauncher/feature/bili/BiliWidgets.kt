@@ -224,8 +224,12 @@ fun BiliVideoCard(
                         }
                         Spacer(Modifier.width(5.dp))
                     }
+                    val pubText = remember(video.pubDate) { formatPubDate(video.pubDate) }
                     Text(
-                        video.up ?: video.region ?: "哔哩哔哩",
+                        buildString {
+                            append(video.up ?: video.region ?: "哔哩哔哩")
+                            if (pubText.isNotBlank()) append(" · ").append(pubText)
+                        },
                         color = Color(0xFFA2A7AE),
                         fontSize = 11.sp,
                         maxLines = 1,
